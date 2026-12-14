@@ -9,7 +9,7 @@ ClipboardX 可以通过一个**你自己部署的 Cloudflare 免费中转**，�
 
 ## 1. 部署中转（约 3 分钟）
 
-需要 Node.js 18+ 和一个 Cloudflare 账号。
+需要 Node.js 22.19+ 和一个 Cloudflare 账号。
 
 ```bash
 cd sync-server
