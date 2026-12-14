@@ -12,9 +12,15 @@ on:
       - "crates/clipboardx-sync/**"
       - ".github/workflows/e2e.yml"
   workflow_dispatch:
+    inputs:
+      server:
+        description: "已部署的中转地址（留空则在 runner 上本地起一个）"
+        required: false
+        default: ""
 
 env:
   CARGO_TERM_COLOR: always
+  RELAY: ${{ inputs.server || 'http://127.0.0.1:8787' }}
 
 jobs:
   windows:
@@ -32,6 +38,7 @@ jobs:
         run: cargo build -p clipboardx-sync --example e2e_peer
 
       - name: Start relay
+        if: inputs.server == ''
         working-directory: sync-server
         shell: pwsh
         run: |
@@ -43,7 +50,7 @@ jobs:
           Get-Content ..\relay.log; exit 1
 
       - name: Desktop loopback (text + image + clipboard + echo guard)
-        run: cargo run -p clipboardx-sync --example e2e_peer -- loopback http://127.0.0.1:8787
+        run: cargo run -p clipboardx-sync --example e2e_peer -- loopback ${{ env.RELAY }}
 
       - name: Relay log
         if: always()
@@ -87,13 +94,18 @@ jobs:
 
       - name: Start relay and desktop peer
         run: |
-          cd sync-server && npm ci
-          nohup npx wrangler dev --port 8787 --ip 0.0.0.0 > ../relay.log 2>&1 &
-          cd ..
-          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8787/ && break; sleep 2; done
-          CODE=$(curl -sf -X POST http://127.0.0.1:8787/api/pair | python3 -c "import json,sys;print(json.load(sys.stdin)['code'])")
+          if [ -z "${{ inputs.server }}" ]; then
+            cd sync-server && npm ci
+            nohup npx wrangler dev --port 8787 --ip 0.0.0.0 > ../relay.log 2>&1 &
+            cd ..
+            echo "PHONE_RELAY=http://10.0.2.2:8787" >> "$GITHUB_ENV"
+          else
+            echo "PHONE_RELAY=$RELAY" >> "$GITHUB_ENV"
+          fi
+          for i in $(seq 1 60); do curl -sf "$RELAY/" && break; sleep 2; done
+          CODE=$(curl -sf -X POST "$RELAY/api/pair" | python3 -c "import json,sys;print(json.load(sys.stdin)['code'])")
           echo "PAIR_CODE=$CODE" >> "$GITHUB_ENV"
-          nohup target/debug/examples/e2e_peer peer http://127.0.0.1:8787 "$CODE" > peer.log 2>&1 &
+          nohup target/debug/examples/e2e_peer peer "$RELAY" "$CODE" > peer.log 2>&1 &
           echo $! > peer.pid
           sleep 3; cat peer.log
 
@@ -107,7 +119,7 @@ jobs:
           working-directory: android
           script: |
             chmod +x gradlew
-            ./gradlew --no-daemon connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.pairCode=${{ env.PAIR_CODE }}
+            ./gradlew --no-daemon connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.pairCode=${{ env.PAIR_CODE }} -Pandroid.testInstrumentationRunnerArguments.server=${{ env.PHONE_RELAY }}
 
       - name: Desktop peer result
         run: |
