@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "ClipboardX"
-include(":app")
+include(":app", ":core")

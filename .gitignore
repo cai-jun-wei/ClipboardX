@@ -57,3 +57,7 @@ Desktop.ini
 # Python cache
 __pycache__/
 *.py[cod]
+
+# Cross-implementation .cbx test fixtures (desktop <-> Android) are committed on purpose.
+!android/core/src/test/resources/cbx/*.cbx
+!android/app/src/androidTest/assets/*.cbx
