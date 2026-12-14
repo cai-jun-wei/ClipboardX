@@ -17,3 +17,6 @@ thiserror.workspace = true
 tracing.workspace = true
 image.workspace = true
 tungstenite.workspace = true
+
+[dev-dependencies]
+clipboardx-platform.workspace = true

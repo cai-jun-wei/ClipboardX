@@ -1,0 +1,128 @@
+name: Sync E2E
+
+# 端到端测试：本地起一个中转（wrangler dev），
+# Windows 上两个桌面同步引擎互发文字/图片并写入真实剪贴板；
+# Android 模拟器里的 App 和桌面同步引擎互发文字/图片。
+on:
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - "sync-server/**"
+      - "crates/clipboardx-sync/**"
+      - ".github/workflows/e2e.yml"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows desktop ↔ relay
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build e2e peer
+        run: cargo build -p clipboardx-sync --example e2e_peer
+
+      - name: Start relay
+        working-directory: sync-server
+        shell: pwsh
+        run: |
+          npm ci
+          Start-Process -FilePath "cmd.exe" -ArgumentList "/c npx wrangler dev --port 8787 --ip 127.0.0.1 > ..\relay.log 2>&1" -WindowStyle Hidden
+          for ($i = 0; $i -lt 60; $i++) {
+            try { Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8787/ | Out-Null; Write-Host "relay up"; exit 0 } catch { Start-Sleep 2 }
+          }
+          Get-Content ..\relay.log; exit 1
+
+      - name: Desktop loopback (text + image + clipboard + echo guard)
+        run: cargo run -p clipboardx-sync --example e2e_peer -- loopback http://127.0.0.1:8787
+
+      - name: Relay log
+        if: always()
+        shell: pwsh
+        run: if (Test-Path relay.log) { Get-Content relay.log -Tail 80 }
+
+  android:
+    name: Android emulator ↔ desktop
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libx11-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libgtk-3-dev libayatana-appindicator3-dev \
+            libxtst-dev libxdo-dev
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build e2e peer
+        run: cargo build -p clipboardx-sync --example e2e_peer
+
+      - name: Start relay and desktop peer
+        run: |
+          cd sync-server && npm ci
+          nohup npx wrangler dev --port 8787 --ip 0.0.0.0 > ../relay.log 2>&1 &
+          cd ..
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8787/ && break; sleep 2; done
+          CODE=$(curl -sf -X POST http://127.0.0.1:8787/api/pair | python3 -c "import json,sys;print(json.load(sys.stdin)['code'])")
+          echo "PAIR_CODE=$CODE" >> "$GITHUB_ENV"
+          nohup target/debug/examples/e2e_peer peer http://127.0.0.1:8787 "$CODE" > peer.log 2>&1 &
+          echo $! > peer.pid
+          sleep 3; cat peer.log
+
+      - name: Run instrumented test on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          working-directory: android
+          script: |
+            chmod +x gradlew
+            ./gradlew --no-daemon connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.pairCode=${{ env.PAIR_CODE }}
+
+      - name: Desktop peer result
+        run: |
+          for i in $(seq 1 30); do kill -0 "$(cat peer.pid)" 2>/dev/null || break; sleep 1; done
+          cat peer.log
+          grep -q "E2E PASS" peer.log
+
+      - name: Logs
+        if: always()
+        run: |
+          tail -80 relay.log || true
+          cat peer.log || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-test-report
+          path: android/app/build/reports/androidTests/
