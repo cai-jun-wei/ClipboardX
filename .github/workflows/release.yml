@@ -18,9 +18,6 @@ jobs:
           - os: windows-latest
             target: windows-x86_64
             bin: clipboardx-app.exe
-          - os: macos-15
-            target: macos-aarch64
-            bin: clipboardx-app
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -122,75 +119,6 @@ jobs:
           & $makensis /V2 installer.nsi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Package macOS App Bundle (with .icns) & DMG
-        if: runner.os == 'macOS'
-        run: |
-          mkdir -p dist ClipboardX.app/Contents/MacOS ClipboardX.app/Contents/Resources ClipboardX.iconset
-          cp target/release/${{ matrix.bin }} ClipboardX.app/Contents/MacOS/ClipboardX
-          chmod +x ClipboardX.app/Contents/MacOS/ClipboardX
-
-          qlmanage -t -s 1024 -o . assets/brand/app_icon.svg || sips -s format png assets/brand/app_icon.svg --out app_icon.svg.png
-          BASE_PNG="app_icon.svg.png"
-          for sz in 16 32 128 256 512; do
-            sips -z $sz $sz "$BASE_PNG" --out "ClipboardX.iconset/icon_${sz}x${sz}.png"
-            sz2=$((sz * 2))
-            sips -z $sz2 $sz2 "$BASE_PNG" --out "ClipboardX.iconset/icon_${sz}x${sz}@2x.png"
-          done
-          iconutil -c icns ClipboardX.iconset -o ClipboardX.app/Contents/Resources/AppIcon.icns
-
-          cat <<'EOF' > ClipboardX.app/Contents/Info.plist
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleName</key>
-            <string>ClipboardX</string>
-            <key>CFBundleDisplayName</key>
-            <string>ClipboardX</string>
-            <key>CFBundleIdentifier</key>
-            <string>dev.clipboardx.app</string>
-            <key>CFBundleVersion</key>
-            <string>${{ github.ref_name }}</string>
-            <key>CFBundleShortVersionString</key>
-            <string>${{ github.ref_name }}</string>
-            <key>CFBundleExecutable</key>
-            <string>ClipboardX</string>
-            <key>CFBundleIconFile</key>
-            <string>AppIcon</string>
-            <key>CFBundlePackageType</key>
-            <string>APPL</string>
-            <key>LSUIElement</key>
-            <true/>
-            <key>NSHighResolutionCapable</key>
-            <true/>
-          </dict>
-          </plist>
-          EOF
-          # Ad-hoc sign the whole bundle so Gatekeeper reports "unverified developer"
-          # (openable via Privacy & Security > Open Anyway) instead of "damaged".
-          codesign --force --deep --sign - --timestamp=none ClipboardX.app
-          codesign --verify --deep --strict --verbose=2 ClipboardX.app
-          ditto -c -k --sequesterRsrc --keepParent ClipboardX.app dist/clipboardx-macos-aarch64.zip
-          mkdir -p dmg_root
-          cp -R ClipboardX.app dmg_root/
-          ln -s /Applications dmg_root/Applications
-          hdiutil create -volname "ClipboardX" -srcfolder dmg_root -ov -format UDZO dist/clipboardx-macos-aarch64.dmg
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-${{ matrix.target }}
-          path: dist/*
-
-  android:
-    name: Build (android)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-      - uses: gradle/actions/setup-gradle@v4
       - name: Build APK
         working-directory: android
         run: |
@@ -205,9 +133,6 @@ jobs:
 
   publish:
     needs: [build, android]
-    # Publish even if one desktop build is unavailable (e.g. no macOS runner), as long
-    # as the workflow was not cancelled and Android built; missing assets are simply absent.
-    if: ${{ !cancelled() && needs.android.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

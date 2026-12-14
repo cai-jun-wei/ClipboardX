@@ -67,13 +67,14 @@
 
 ## Download
 
-Pre-built binaries are available on [GitHub Releases](https://github.com/GXSZone/ClipboardX/releases/latest):
+Pre-built binaries are available on [GitHub Releases](https://github.com/cai-jun-wei/ClipboardX/releases/latest):
 
 | Platform | Package |
 | :--- | :--- |
 | **Windows (x86_64)** | `clipboardx-windows-x86_64-setup.exe` (Installer) · `ClipboardX-portable.exe` (Portable, single file) · `clipboardx-windows-x86_64-portable.zip` (Portable) |
-| **macOS (Apple Silicon)** | `clipboardx-macos-aarch64.dmg` · `clipboardx-macos-aarch64.zip` |
-| **Linux (x86_64)** | `clipboardx-linux-x86_64.AppImage` · `clipboardx-linux-x86_64.tar.gz` |
+| **Android** | `clipboardx-android.apk` (sync companion, debug-signed) |
+
+Only Windows and Android are packaged. macOS and Linux can still be built from source (`cargo build --release -p clipboardx-app`).
 
 ---
 
