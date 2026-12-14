@@ -132,7 +132,7 @@ jobs:
           working-directory: android
           script: |
             chmod +x gradlew
-            ./gradlew --no-daemon connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.pairCode=${{ env.PAIR_CODE }} -Pandroid.testInstrumentationRunnerArguments.server=${{ env.PHONE_RELAY }}
+            ./gradlew --no-daemon connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.pairCode=${{ env.PAIR_CODE }} -Pandroid.testInstrumentationRunnerArguments.server=${{ env.PHONE_RELAY }}; rc=$?; adb logcat -d -v time > ../logcat.txt; exit $rc
 
       - name: Desktop peer result
         run: |
@@ -150,4 +150,6 @@ jobs:
         if: always()
         with:
           name: android-test-report
-          path: android/app/build/reports/androidTests/
+          path: |
+            android/app/build/reports/androidTests/
+            logcat.txt

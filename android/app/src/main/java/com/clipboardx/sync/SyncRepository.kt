@@ -2,6 +2,7 @@ package com.clipboardx.sync
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -10,6 +11,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -34,6 +36,7 @@ sealed class SyncStatus {
  */
 @SuppressLint("StaticFieldLeak")
 object SyncRepository {
+    private const val TAG = "SyncRepo"
     private lateinit var ctx: Context
     lateinit var prefs: Prefs
         private set
@@ -149,7 +152,10 @@ object SyncRepository {
     suspend fun refresh(catchUp: Boolean = false): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val list = api().list(0, 100).sortedByDescending { it.id }
-            _items.value = list
+            Log.i(TAG, "refresh: ${list.size} items on relay (catchUp=$catchUp)")
+            // Merge, never replace: items pushed over the WebSocket while this request was in
+            // flight must not be dropped by an older snapshot.
+            _items.update { cur -> (cur + list).distinctBy { it.id }.sortedByDescending { it.id }.take(200) }
             if (catchUp) {
                 val sp = ctx.getSharedPreferences("clipboardx", Context.MODE_PRIVATE)
                 val maxId = list.maxOfOrNull { it.id } ?: 0L
@@ -173,10 +179,18 @@ object SyncRepository {
     }
 
     private fun onItem(item: SyncItem) {
-        val cur = _items.value
-        if (cur.any { it.id == item.id }) return
-        _items.value = (listOf(item) + cur).take(200)
-        if (item.device == prefs.deviceId) return
+        var added = false
+        _items.update { cur ->
+            if (cur.any { it.id == item.id }) {
+                added = false
+                cur
+            } else {
+                added = true
+                (listOf(item) + cur).sortedByDescending { it.id }.take(200)
+            }
+        }
+        Log.i(TAG, "item #${item.id} ${item.kind} from ${item.device} (new=$added)")
+        if (!added || item.device == prefs.deviceId) return
         _latest.value = item
         scope.launch {
             ingestRemote(item)
@@ -197,7 +211,7 @@ object SyncRepository {
             }
             val ts = item.createdAt.let { if (it in 1_000_000_000_000L..System.currentTimeMillis()) it else System.currentTimeMillis() }
             App.history.ingest(payload, source, prefs.retention, now = ts)
-        }
+        }.onFailure { Log.w(TAG, "ingest of remote item #${item.id} failed", it) }
     }
 
     /** 把一条记录写入本机剪贴板 */
