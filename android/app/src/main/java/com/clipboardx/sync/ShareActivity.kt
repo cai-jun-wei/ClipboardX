@@ -10,47 +10,67 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 系统分享入口：接收文字或图片并发送到其他设备 */
+/**
+ * 系统分享入口：把分享来的文字、图片或文件记入历史；已配对同步时同时发送到其他设备。
+ * 分享是 Android 上唯一能知道来源应用的入口（referrer），应用黑名单在这里生效。
+ */
 class ShareActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (!SyncRepository.prefs.isPaired) {
-            SyncRepository.toastMain("请先在 ClipboardX 里设置匹配码")
-            finish()
-            return
-        }
+        App.init(this)
         val intent = intent
+        val sourcePackage = referrer?.takeIf { it.scheme == "android-app" }?.host
+            ?: callingPackage
         CoroutineScope(Dispatchers.Main).launch {
             val payload = withContext(Dispatchers.IO) { runCatching { readShare(intent) }.getOrNull() }
             if (payload == null) {
-                SyncRepository.toastMain("没有可发送的内容")
+                App.toast(I18n.t("toast.nothing"))
             } else {
-                val res = SyncRepository.send(payload)
-                SyncRepository.toastMain(
-                    res.fold({ "已发送到其他设备" }, { "发送失败：${it.message}" }),
+                val outcome = Capture.save(payload, appLabel(sourcePackage), send = true, sourcePackage = sourcePackage, onlyIfNew = false)
+                App.toast(
+                    when (outcome) {
+                        is Capture.Outcome.Saved -> outcome.sent ?: I18n.t("toast.share_saved")
+                        else -> Capture.describe(outcome)
+                    },
                 )
             }
             finish()
         }
     }
 
+    private fun appLabel(pkg: String?): String? {
+        if (pkg == null) return null
+        return runCatching {
+            val info = packageManager.getApplicationInfo(pkg, 0)
+            packageManager.getApplicationLabel(info).toString()
+        }.getOrNull() ?: pkg
+    }
+
+    @Suppress("DEPRECATION")
+    private fun streams(intent: Intent): List<Uri> = when (intent.action) {
+        Intent.ACTION_SEND -> listOfNotNull(
+            if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            else intent.getParcelableExtra(Intent.EXTRA_STREAM),
+        )
+        Intent.ACTION_SEND_MULTIPLE ->
+            (if (Build.VERSION.SDK_INT >= 33) intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            else intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)).orEmpty()
+        else -> emptyList()
+    }
+
     private fun readShare(intent: Intent): ClipPayload? {
-        if (intent.action != Intent.ACTION_SEND) return null
         val type = intent.type ?: return null
-        if (type.startsWith("image/")) {
-            val uri: Uri = (
-                if (Build.VERSION.SDK_INT >= 33) {
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
-                }
-                ) ?: return null
+        val uris = streams(intent)
+        if (type.startsWith("image/") && uris.size == 1) {
+            val uri = uris[0]
             val mime = contentResolver.getType(uri) ?: type
             val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
             return ClipboardHelper.prepareImage(bytes, mime)
         }
-        val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+        if (uris.isNotEmpty()) return ClipPayload.Files(uris.map { ClipboardHelper.describeUri(this, it) })
+        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+        val html = intent.getStringExtra(Intent.EXTRA_HTML_TEXT)
+        if (!text.isNullOrBlank() && !html.isNullOrBlank()) return ClipPayload.Rich(text, html)
         return if (text.isNullOrBlank()) null else ClipPayload.Text(text)
     }
 }

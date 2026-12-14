@@ -1,0 +1,545 @@
+package com.clipboardx.sync.ui
+
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.clipboardx.core.CbxArchive
+import com.clipboardx.core.CbxException
+import com.clipboardx.core.RetentionPolicy
+import com.clipboardx.core.VaultUnlockPolicy
+import com.clipboardx.sync.Api
+import com.clipboardx.sync.App
+import com.clipboardx.sync.BuildConfig
+import com.clipboardx.sync.I18n
+import com.clipboardx.sync.Prefs
+import com.clipboardx.sync.SyncRepository
+import com.clipboardx.sync.SyncStatus
+import com.clipboardx.sync.Updater
+import com.clipboardx.sync.data.HistoryRepository
+import com.clipboardx.sync.tr
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** What the settings screen needs from the activity (pickers, permissions, services). */
+interface SettingsHost {
+    fun applyServices()
+    fun onLocaleChanged()
+    fun pickExport(onUri: (Uri) -> Unit)
+    fun pickImport(onUri: (Uri) -> Unit)
+    fun unlockVault(onResult: (Boolean) -> Unit)
+    fun canDrawOverlays(): Boolean
+    fun openOverlayPermission()
+    fun isAutofillEnabled(): Boolean
+    fun openAutofillSettings()
+}
+
+enum class SettingsSection(val i18nKey: String) {
+    General("settings.nav.general"),
+    Appearance("settings.nav.appearance"),
+    VaultPrivacy("settings.nav.vault_privacy"),
+    StorageBackup("settings.nav.storage_backup"),
+    Sync("settings.nav.sync"),
+    AboutUpdates("settings.nav.about_updates"),
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(host: SettingsHost, onBack: () -> Unit) {
+    var section by rememberSaveable { mutableStateOf<SettingsSection?>(null) }
+    BackHandler { if (section != null) section = null else onBack() }
+    Scaffold(topBar = {
+        TopAppBar(
+            title = { Text(section?.let { tr(it.i18nKey) } ?: tr("settings.title")) },
+            navigationIcon = {
+                IconButton(onClick = { if (section != null) section = null else onBack() }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("settings.back"))
+                }
+            },
+        )
+    }) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+            when (section) {
+                null -> for (s in SettingsSection.entries) {
+                    ListItem(
+                        headlineContent = { Text(tr(s.i18nKey)) },
+                        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
+                        modifier = Modifier.clickable { section = s },
+                    )
+                    HorizontalDivider()
+                }
+                SettingsSection.General -> GeneralSection(host)
+                SettingsSection.Appearance -> AppearanceSection()
+                SettingsSection.VaultPrivacy -> VaultPrivacySection(host)
+                SettingsSection.StorageBackup -> StorageSection(host)
+                SettingsSection.Sync -> SyncSection(host)
+                SettingsSection.AboutUpdates -> AboutSection()
+            }
+            Spacer(Modifier.height(32.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun <T> ChoiceRow(options: List<T>, selected: T, label: @Composable (T) -> String, onPick: (T) -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (o in options) FilterChip(selected = o == selected, onClick = { onPick(o) }, label = { Text(label(o)) })
+    }
+}
+
+@Composable
+private fun GeneralSection(host: SettingsHost) {
+    val p = App.prefs
+    val v by p.version.collectAsState()
+    v.let { }
+    SectionTitle(tr("settings.general.language"))
+    ChoiceRow(listOf("system", "zh-CN", "en-US"), p.locale, { if (it == "system") tr("settings.general.lang_system") else if (it == "zh-CN") "简体中文" else "English" }) {
+        p.locale = it
+        I18n.apply(it)
+        host.onLocaleChanged()
+    }
+    SectionTitle(tr("settings.nav.general"))
+    SwitchRow(tr("settings.general.capture_on_open"), tr("settings.general.capture_on_open_sub"), p.captureOnOpen) { p.captureOnOpen = it }
+    SwitchRow(tr("settings.general.tap_to_copy"), tr("settings.general.tap_to_copy_sub"), p.tapToCopy) { p.tapToCopy = it }
+    SwitchRow(tr("settings.general.bubble"), tr("settings.general.bubble_sub"), p.bubbleEnabled && host.canDrawOverlays()) { on ->
+        if (on && !host.canDrawOverlays()) {
+            App.toast(I18n.t("settings.general.bubble_permission"))
+            p.bubbleEnabled = true
+            host.openOverlayPermission()
+        } else {
+            p.bubbleEnabled = on
+            host.applyServices()
+        }
+    }
+    SwitchRow(tr("settings.general.background"), tr("settings.general.background_sub"), p.backgroundSync) {
+        p.backgroundSync = it
+        host.applyServices()
+    }
+    Spacer(Modifier.height(8.dp))
+    Text(tr("settings.general.tile_hint"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun AppearanceSection() {
+    val p = App.prefs
+    val v by p.version.collectAsState()
+    v.let { }
+    SectionTitle(tr("settings.appearance.theme_mode"))
+    ChoiceRow(ThemeMode.entries, p.themeMode, {
+        when (it) {
+            ThemeMode.System -> tr("settings.appearance.mode_system")
+            ThemeMode.AlwaysDark -> tr("settings.appearance.mode_dark")
+            ThemeMode.AlwaysLight -> tr("settings.appearance.mode_light")
+        }
+    }) { p.themeMode = it }
+    SectionTitle(tr("settings.appearance.dark_palette"))
+    ChoiceRow(ThemeId.DARK, p.darkTheme, { it.displayName }) { p.darkTheme = it }
+    SectionTitle(tr("settings.appearance.light_palette"))
+    ChoiceRow(ThemeId.LIGHT, p.lightTheme, { it.displayName }) { p.lightTheme = it }
+    SectionTitle(tr("settings.appearance.font_scale"))
+    ChoiceRow(UiFontScale.entries, p.fontScale, { tr(it.i18nKey) }) { p.fontScale = it }
+}
+
+@Composable
+private fun VaultPrivacySection(host: SettingsHost) {
+    val p = App.prefs
+    val v by p.version.collectAsState()
+    v.let { }
+    SectionTitle(tr("settings.vault_privacy.unlock_policy"))
+    ChoiceRow(VaultUnlockPolicy.entries, p.vaultUnlockPolicy, {
+        when (it) {
+            VaultUnlockPolicy.TrustedDeviceNoPrompt -> tr("settings.vault_privacy.policy_trusted")
+            VaultUnlockPolicy.PromptWithTimeout -> tr("settings.vault_privacy.policy_timeout", "mins" to p.vaultTimeoutMinutes)
+            VaultUnlockPolicy.OncePerSession -> tr("settings.vault_privacy.policy_session")
+        }
+    }) { policy ->
+        // Relaxing the policy requires proving you can unlock first.
+        host.unlockVault { ok -> if (ok) { p.vaultUnlockPolicy = policy; App.vault.isUnlocked() } }
+    }
+    if (p.vaultUnlockPolicy == VaultUnlockPolicy.PromptWithTimeout) {
+        Spacer(Modifier.height(8.dp))
+        NumberField(tr("settings.vault_privacy.timeout"), p.vaultTimeoutMinutes) { p.vaultTimeoutMinutes = it }
+    }
+    TextButton(onClick = { App.vault.lock(); App.toast(I18n.t("vault.locked_title")) }) { Text(tr("settings.vault_privacy.lock_now")) }
+
+    SectionTitle(tr("settings.vault_privacy.autofill"))
+    Text(tr("settings.vault_privacy.autofill_sub"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Row {
+        if (host.isAutofillEnabled()) Text(tr("settings.vault_privacy.autofill_on"), color = LocalExtraColors.current.green, modifier = Modifier.padding(12.dp))
+        else TextButton(onClick = { host.openAutofillSettings() }) { Text(tr("settings.vault_privacy.autofill_open")) }
+    }
+
+    SectionTitle(tr("settings.nav.vault_privacy"))
+    SwitchRow(tr("settings.vault_privacy.ignore_confidential"), tr("settings.vault_privacy.ignore_confidential_sub"), p.ignoreConfidential) { p.ignoreConfidential = it }
+    SwitchRow(tr("settings.vault_privacy.clear_secrets"), tr("settings.vault_privacy.clear_secrets_sub"), p.clearCopiedSecrets) { p.clearCopiedSecrets = it }
+
+    SectionTitle(tr("settings.vault_privacy.blacklist_title"))
+    Text(tr("settings.vault_privacy.blacklist_sub"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    var newPkg by remember { mutableStateOf("") }
+    for (pkg in p.appBlacklist) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text(pkg, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { p.appBlacklist = p.appBlacklist - pkg }) { Text("✕") }
+        }
+    }
+    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        OutlinedTextField(newPkg, { newPkg = it }, placeholder = { Text(tr("settings.vault_privacy.blacklist_placeholder")) }, singleLine = true, modifier = Modifier.weight(1f))
+        TextButton(onClick = { if (newPkg.isNotBlank()) { p.appBlacklist = p.appBlacklist + newPkg.trim(); newPkg = "" } }) { Text(tr("settings.vault_privacy.add_btn")) }
+    }
+}
+
+@Composable
+private fun NumberField(label: String, value: Int, onChange: (Int) -> Unit) {
+    var text by remember(value) { mutableStateOf(value.toString()) }
+    OutlinedTextField(
+        text,
+        { t -> text = t.filter { it.isDigit() }.take(7); text.toIntOrNull()?.let { if (it > 0) onChange(it) } },
+        label = { Text(label) },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun StorageSection(host: SettingsHost) {
+    val p = App.prefs
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val count by App.history.count.collectAsState(initial = 0)
+    var usage by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var pass by remember { mutableStateOf("") }
+    var includeVault by remember { mutableStateOf(true) }
+    var importAsk by remember { mutableStateOf<Uri?>(null) }
+    var confirmClear by remember { mutableStateOf(false) }
+    LaunchedEffect(count) {
+        usage = withContext(Dispatchers.IO) {
+            I18n.t(
+                "settings.storage.items", "count" to count,
+                "db" to HistoryRepository.formatBytes(App.history.dbBytesOnDisk()),
+                "blobs" to HistoryRepository.formatBytes(App.history.blobBytesOnDisk()),
+            )
+        }
+    }
+    SectionTitle(tr("settings.storage.total_usage"))
+    Text(usage, style = MaterialTheme.typography.bodyMedium)
+
+    SectionTitle(tr("settings.storage.retention_title"))
+    val r = p.retention
+    NumberField(tr("settings.storage.keep_days_label"), r.maxDays) { p.retention = p.retention.copy(maxDays = it) }
+    Spacer(Modifier.height(6.dp))
+    NumberField(tr("settings.storage.max_items_label"), r.maxItems) { p.retention = p.retention.copy(maxItems = it) }
+    Spacer(Modifier.height(6.dp))
+    NumberField(tr("settings.storage.max_size_label"), (r.maxItemBytes / (1024 * 1024)).toInt()) { p.retention = p.retention.copy(maxItemBytes = it.toLong() * 1024 * 1024) }
+    Row {
+        TextButton(onClick = {
+            scope.launch {
+                val n = withContext(Dispatchers.IO) { App.history.prune(p.retention) }
+                App.toast(I18n.t("settings.storage.pruned_msg", "count" to n))
+            }
+        }) { Text(tr("settings.storage.prune_now")) }
+        TextButton(onClick = { confirmClear = true }) { Text(tr("settings.storage.clear_unpinned"), color = MaterialTheme.colorScheme.error) }
+    }
+
+    SectionTitle(tr("settings.storage.cbx_title"))
+    Text(tr("settings.storage.cbx_sub"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Spacer(Modifier.height(6.dp))
+    OutlinedTextField(pass, { pass = it }, placeholder = { Text(tr("settings.storage.cbx_pass_placeholder")) }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+    SwitchRow(tr("settings.storage.cbx_include_vault"), null, includeVault) { includeVault = it }
+    if (busy) {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+        Text(tr("settings.storage.working"), style = MaterialTheme.typography.bodySmall)
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(enabled = !busy, onClick = {
+            val run = {
+                host.pickExport { uri ->
+                    busy = true
+                    scope.launch {
+                        val msg = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val vault = if (includeVault && App.vault.isUnlocked()) App.vault.toCbx(App.vault.all()) else emptyList()
+                                context.contentResolver.openOutputStream(uri)!!.use { os ->
+                                    App.history.exportCbx(os, vault, pass.takeIf { it.isNotEmpty() }?.toByteArray())
+                                }
+                            }.fold(
+                                { I18n.t("settings.storage.cbx_export_ok", "clips" to it.history, "groups" to it.groups, "vault" to it.vault) },
+                                { I18n.t("settings.storage.cbx_failed", "msg" to it.message) },
+                            )
+                        }
+                        busy = false
+                        App.toast(msg)
+                    }
+                }
+            }
+            if (includeVault && !App.vault.isUnlocked()) host.unlockVault { run() } else run()
+        }) { Text(tr("settings.storage.cbx_export")) }
+        OutlinedButton(enabled = !busy, onClick = { host.pickImport { uri -> importAsk = uri } }) { Text(tr("settings.storage.cbx_import")) }
+    }
+
+    importAsk?.let { uri ->
+        var encrypted by remember(uri) { mutableStateOf<Boolean?>(null) }
+        var importPass by remember(uri) { mutableStateOf("") }
+        LaunchedEffect(uri) {
+            encrypted = withContext(Dispatchers.IO) {
+                runCatching { context.contentResolver.openInputStream(uri)!!.use { CbxArchive.readManifest(it).encrypted } }.getOrDefault(false)
+            }
+        }
+        val doImport: () -> Unit = {
+            importAsk = null
+            busy = true
+            scope.launch {
+                val msg = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val (stats, vault) = context.contentResolver.openInputStream(uri)!!.use {
+                            App.history.importCbx(it, importPass.takeIf { p -> p.isNotEmpty() }?.toByteArray())
+                        }
+                        val v = if (vault.isNotEmpty() && App.vault.isUnlocked()) App.vault.importEntries(vault) else 0
+                        stats.copy(vault = v)
+                    }.fold(
+                        { I18n.t("settings.storage.cbx_import_ok", "imported" to it.history, "skipped" to it.skipped, "vault" to it.vault) },
+                        { if (it is CbxException.BadPassphrase) I18n.t("settings.storage.cbx_bad_pass") else I18n.t("settings.storage.cbx_failed", "msg" to it.message) },
+                    )
+                }
+                busy = false
+                App.toast(msg)
+            }
+        }
+        if (encrypted == false) {
+            LaunchedEffect(uri) { if (!App.vault.isUnlocked()) host.unlockVault { doImport() } else doImport() }
+        } else if (encrypted == true) {
+            AlertDialog(
+                onDismissRequest = { importAsk = null },
+                title = { Text(tr("settings.storage.cbx_import")) },
+                text = {
+                    Column {
+                        Text(tr("settings.storage.cbx_need_pass"))
+                        OutlinedTextField(importPass, { importPass = it }, singleLine = true, visualTransformation = PasswordVisualTransformation())
+                    }
+                },
+                confirmButton = { TextButton(onClick = { if (!App.vault.isUnlocked()) host.unlockVault { doImport() } else doImport() }) { Text(tr("common.ok")) } },
+                dismissButton = { TextButton(onClick = { importAsk = null }) { Text(tr("common.cancel")) } },
+            )
+        }
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text(tr("settings.storage.clear_unpinned")) },
+            text = { Text(tr("settings.storage.clear_confirm")) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    scope.launch {
+                        val n = withContext(Dispatchers.IO) { App.history.clearUnprotected() }
+                        App.toast(I18n.t("toast.deleted", "count" to n))
+                    }
+                }) { Text(tr("preview.delete")) }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text(tr("common.cancel")) } },
+        )
+    }
+}
+
+@Composable
+private fun SyncSection(host: SettingsHost) {
+    val p = App.prefs
+    val scope = rememberCoroutineScope()
+    val v by p.version.collectAsState()
+    v.let { }
+    val status by SyncRepository.status.collectAsState()
+    var server by remember { mutableStateOf(p.serverUrl.ifBlank { "https://clipboardx-sync.junweicai57.workers.dev" }) }
+    var code by remember { mutableStateOf(p.pairCode) }
+    var name by remember { mutableStateOf(p.deviceName) }
+    var generating by remember { mutableStateOf(false) }
+
+    Text(tr("settings.sync.enable_sub"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Spacer(Modifier.height(4.dp))
+    Text(tr("settings.sync.privacy_note"), style = MaterialTheme.typography.bodySmall, color = LocalExtraColors.current.amber)
+    SectionTitle(
+        if (!p.isPaired) tr("settings.sync.not_paired") else when (val s = status) {
+            SyncStatus.Connected -> tr("settings.sync.status_connected")
+            SyncStatus.Connecting -> tr("settings.sync.status_connecting")
+            SyncStatus.Disconnected -> tr("settings.sync.status_stopped")
+            is SyncStatus.Error -> tr("settings.sync.status_error", "msg" to s.message)
+        },
+    )
+    OutlinedTextField(server, { server = it }, label = { Text(tr("settings.sync.server")) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+    Spacer(Modifier.height(6.dp))
+    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        OutlinedTextField(
+            code, { code = Prefs.normalizeCode(it) }, label = { Text(tr("settings.sync.code")) }, placeholder = { Text(tr("settings.sync.code_placeholder")) },
+            singleLine = true, modifier = Modifier.weight(1f),
+            textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+        )
+        Spacer(Modifier.width(8.dp))
+        OutlinedButton(enabled = !generating, onClick = {
+            if (server.isBlank()) { App.toast(I18n.t("settings.sync.need_server")); return@OutlinedButton }
+            generating = true
+            scope.launch {
+                runCatching { withContext(Dispatchers.IO) { Api.requestPairCode(server) } }
+                    .onSuccess { code = it }
+                    .onFailure { App.toast(I18n.t("toast.send_failed", "msg" to it.message)) }
+                generating = false
+            }
+        }) { Text(tr("settings.sync.generate")) }
+    }
+    Spacer(Modifier.height(6.dp))
+    OutlinedTextField(name, { name = it }, label = { Text(tr("settings.sync.device_name")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+        Button(onClick = {
+            when {
+                server.isBlank() -> App.toast(I18n.t("settings.sync.need_server"))
+                !Prefs.isValidCode(code) -> App.toast(I18n.t("settings.sync.invalid_code"))
+                else -> {
+                    p.serverUrl = Api.normalizeBase(server)
+                    p.pairCode = code
+                    p.deviceName = name
+                    SyncRepository.reconnect()
+                    host.applyServices()
+                    App.toast(I18n.t("settings.sync.saved"))
+                }
+            }
+        }) { Text(tr("settings.sync.save")) }
+        if (p.isPaired) OutlinedButton(onClick = { p.unpair(); code = ""; SyncRepository.reconnect(); host.applyServices() }) { Text(tr("settings.sync.unpair")) }
+    }
+    SectionTitle(tr("settings.nav.sync"))
+    SwitchRow(tr("settings.sync.auto_write"), null, p.autoCopy) { p.autoCopy = it }
+    SwitchRow(tr("settings.sync.auto_send"), null, p.autoSendOnOpen) { p.autoSendOnOpen = it }
+    SwitchRow(tr("settings.sync.send_images"), null, p.sendImages) { p.sendImages = it }
+    if (p.isPaired) {
+        TextButton(onClick = {
+            scope.launch {
+                SyncRepository.clearRemote().onSuccess { App.toast(I18n.t("settings.sync.cleared")) }
+                    .onFailure { App.toast(I18n.t("toast.send_failed", "msg" to it.message)) }
+            }
+        }) { Text(tr("settings.sync.clear_remote"), color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+@Composable
+private fun AboutSection() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var state by remember { mutableStateOf<String?>(null) }
+    var release by remember { mutableStateOf<Updater.Release?>(null) }
+    var progress by remember { mutableIntStateOf(-1) }
+    val p = App.prefs
+
+    Text(tr("app.name"), style = MaterialTheme.typography.headlineSmall)
+    Text(tr("settings.about.tagline"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(tr("settings.about.version", "version" to BuildConfig.VERSION_NAME), modifier = Modifier.padding(top = 8.dp))
+    Spacer(Modifier.height(12.dp))
+    Button(onClick = {
+        state = I18n.t("settings.about.checking")
+        release = null
+        scope.launch {
+            runCatching { Updater.latest() }
+                .onSuccess { r ->
+                    if (Updater.isNewer(r)) {
+                        release = r
+                        state = I18n.t("settings.about.available_msg", "version" to r.version)
+                    } else {
+                        state = I18n.t("settings.about.up_to_date", "version" to BuildConfig.VERSION_NAME)
+                    }
+                }
+                .onFailure { state = I18n.t("settings.about.failed", "msg" to it.message) }
+        }
+    }) { Text(tr("settings.about.check_now")) }
+    state?.let { Text(it, modifier = Modifier.padding(top = 8.dp)) }
+    release?.let { r ->
+        if (r.version == p.ignoredUpdateVersion) return@let
+        if (r.notes.isNotBlank()) {
+            SectionTitle(tr("settings.about.whats_new"))
+            Text(r.notes.take(1500), style = MaterialTheme.typography.bodySmall)
+        }
+        if (progress in 0..100) {
+            LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+            Text(tr("settings.about.downloading", "pct" to progress))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+            Button(enabled = r.apkUrl != null && progress !in 0..99, onClick = {
+                if (!Updater.canInstall(context)) {
+                    App.toast(I18n.t("settings.about.install_permission"))
+                    Updater.openInstallPermission(context)
+                    return@Button
+                }
+                progress = 0
+                scope.launch {
+                    runCatching { Updater.download(context, r) { pct -> progress = pct } }
+                        .onSuccess { f -> progress = 100; Updater.install(context, f) }
+                        .onFailure { progress = -1; App.toast(it.message ?: "error") }
+                }
+            }) { Text(tr("settings.about.download_btn")) }
+            TextButton(onClick = { p.ignoredUpdateVersion = r.version; release = null }) { Text(tr("settings.about.ignore_version")) }
+        }
+        TextButton(onClick = { open(context, r.htmlUrl) }) { Text(tr("settings.about.view_github_release")) }
+    }
+    SectionTitle(tr("settings.nav.about_updates"))
+    TextButton(onClick = { open(context, "https://github.com/${Updater.REPO}") }) { Text(tr("settings.about.repo_btn")) }
+    TextButton(onClick = { open(context, "https://github.com/${Updater.REPO}/issues") }) { Text(tr("settings.about.issue_btn")) }
+    Text(tr("settings.about.signing_note"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+private fun open(context: android.content.Context, url: String) {
+    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+}
+
+@Suppress("unused")
+private val defaultRetention = RetentionPolicy()

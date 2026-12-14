@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -19,34 +20,46 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
-/** 前台服务：常驻通知，保持 WebSocket 连接以便实时接收其他设备的内容 */
+/**
+ * 前台服务：常驻通知（带“记录剪贴板”按钮），保持 WebSocket 连接以便实时接收其他设备的内容，
+ * 并监听剪贴板变化——Android 9 及以下可以在后台直接读到并记入历史；
+ * Android 10+ 系统不允许后台读取，监听回调里读不到内容时什么也不做。
+ */
 class SyncService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var clipListener: ClipboardManager.OnPrimaryClipChangedListener? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        App.init(this)
         createChannel()
-        val n = buildNotification("正在连接…", null)
+        val n = buildNotification(I18n.t("notif.running"), null)
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(NOTIF_ID, n)
         }
         SyncRepository.hold(HOLDER)
+        registerClipListener()
         scope.launch {
             combine(SyncRepository.status, SyncRepository.latestRemote) { st, item -> st to item }
                 .collect { (st, item) ->
-                    val title = when (st) {
-                        SyncStatus.Connected -> "已连接 · 匹配码 ${SyncRepository.prefs.pairCode}"
-                        SyncStatus.Connecting -> "正在连接…"
-                        SyncStatus.Disconnected -> "未连接"
-                        is SyncStatus.Error -> "连接出错，稍后自动重试"
+                    val prefs = App.prefs
+                    val title = if (!prefs.isPaired) {
+                        I18n.t("notif.running")
+                    } else {
+                        when (st) {
+                            SyncStatus.Connected -> I18n.t("notif.connected", "code" to prefs.pairCode)
+                            SyncStatus.Connecting -> I18n.t("notif.connecting")
+                            SyncStatus.Disconnected -> I18n.t("notif.disconnected")
+                            is SyncStatus.Error -> I18n.t("notif.error")
+                        }
                     }
                     val body = item?.let {
-                        val what = if (it.isImage) "[图片]" else it.text.orEmpty().take(80)
-                        "来自 ${it.deviceName.ifBlank { "其他设备" }}：$what"
+                        val what = if (it.isImage) I18n.t("common.image") else it.text.orEmpty().take(80)
+                        I18n.t("notif.from", "device" to it.deviceName.ifBlank { I18n.t("common.other_device") }, "what" to what)
                     }
                     getSystemService(NotificationManager::class.java)
                         .notify(NOTIF_ID, buildNotification(title, body))
@@ -54,17 +67,32 @@ class SyncService : Service() {
         }
     }
 
+    private fun registerClipListener() {
+        val cm = getSystemService(ClipboardManager::class.java) ?: return
+        val l = ClipboardManager.OnPrimaryClipChangedListener {
+            if (!App.prefs.captureOnOpen) return@OnPrimaryClipChangedListener
+            scope.launch {
+                // Succeeds only where the OS allows background reads (Android 9 and older).
+                val outcome = Capture.captureClipboard(this@SyncService, null, send = App.prefs.autoSendOnOpen)
+                if (outcome is Capture.Outcome.Saved && outcome.sent != null) App.toast(outcome.sent)
+            }
+        }
+        cm.addPrimaryClipChangedListener(l)
+        clipListener = l
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
 
     override fun onDestroy() {
+        clipListener?.let { getSystemService(ClipboardManager::class.java)?.removePrimaryClipChangedListener(it) }
         SyncRepository.release(HOLDER)
         scope.cancel()
         super.onDestroy()
     }
 
     private fun createChannel() {
-        val ch = NotificationChannel(CHANNEL, "剪贴板同步", NotificationManager.IMPORTANCE_LOW).apply {
-            description = "保持与其他设备的连接"
+        val ch = NotificationChannel(CHANNEL, I18n.t("notif.channel"), NotificationManager.IMPORTANCE_LOW).apply {
+            description = I18n.t("notif.channel_desc")
             setShowBadge(false)
         }
         getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
@@ -75,7 +103,7 @@ class SyncService : Service() {
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val send = PendingIntent.getActivity(
+        val capture = PendingIntent.getActivity(
             this, 1,
             Intent(this, SendClipboardActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -83,9 +111,9 @@ class SyncService : Service() {
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_tile)
             .setContentTitle(title)
-            .setContentText(body ?: "复制后点“发送剪贴板”，或在分享菜单选 ClipboardX")
+            .setContentText(body ?: I18n.t("notif.hint"))
             .setContentIntent(open)
-            .addAction(0, "发送剪贴板", send)
+            .addAction(0, I18n.t("notif.capture"), capture)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)

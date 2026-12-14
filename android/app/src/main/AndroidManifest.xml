@@ -5,12 +5,19 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 悬浮球（默认关闭，用户在设置里开启并授权） -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- 保险箱解锁 -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- 关于页：下载新版 APK 后交给系统安装 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:name=".App"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:largeHeap="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.ClipboardX"
         android:usesCleartextTraffic="true">
@@ -26,7 +33,7 @@
             </intent-filter>
         </activity>
 
-        <!-- 系统分享菜单：把文字或图片分享到 ClipboardX 即发送到其他设备 -->
+        <!-- 系统分享菜单：把文字、图片或文件保存到 ClipboardX（已配对时同时发送到其他设备） -->
         <activity
             android:name=".ShareActivity"
             android:excludeFromRecents="true"
@@ -43,11 +50,29 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="image/*" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
         </activity>
 
-        <!-- Android 10+ 只有前台窗口才能读剪贴板，用一个透明页面拿到焦点后读取并发送 -->
+        <!-- Android 10+ 只有前台窗口才能读剪贴板，用一个透明页面拿到焦点后读取 -->
         <activity
             android:name=".SendClipboardActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@style/Theme.ClipboardX.Transparent" />
+
+        <!-- 自动填充：保险箱锁定时先验证身份 -->
+        <activity
+            android:name=".vault.AutofillAuthActivity"
             android:excludeFromRecents="true"
             android:exported="false"
             android:taskAffinity=""
@@ -59,7 +84,29 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps a WebSocket open to receive clipboard items synced from the user's other devices." />
+                android:value="Keeps a WebSocket open to receive clipboard items synced from the user's other devices and offers a capture-clipboard action." />
+        </service>
+
+        <service
+            android:name=".BubbleService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Shows the user-enabled floating clipboard-history bubble over other apps." />
+        </service>
+
+        <service
+            android:name=".vault.VaultAutofillService"
+            android:exported="true"
+            android:label="@string/autofill_label"
+            android:permission="android.permission.BIND_AUTOFILL_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.autofill.AutofillService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.autofill"
+                android:resource="@xml/autofill_service" />
         </service>
 
         <service

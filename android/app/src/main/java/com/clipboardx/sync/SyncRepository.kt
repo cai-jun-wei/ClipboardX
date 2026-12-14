@@ -2,9 +2,7 @@ package com.clipboardx.sync
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
-import android.widget.Toast
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -13,6 +11,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -28,7 +28,8 @@ sealed class SyncStatus {
 }
 
 /**
- * 同步核心：维护 WebSocket 连接、历史列表、图片缓存，以及收发剪贴板。
+ * 同步核心：维护 WebSocket 连接、最近的中转条目、图片缓存，以及收发剪贴板。
+ * 收到的内容写入本地历史（和桌面端一样，来源记为对方设备名）。
  * 界面和后台服务各自“持有”连接，两者都释放后才断开。
  */
 @SuppressLint("StaticFieldLeak")
@@ -38,7 +39,6 @@ object SyncRepository {
         private set
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val main = Handler(Looper.getMainLooper())
 
     private val _items = MutableStateFlow<List<SyncItem>>(emptyList())
     val items: StateFlow<List<SyncItem>> = _items
@@ -52,10 +52,11 @@ object SyncRepository {
     private var socket: WebSocket? = null
     private var loopJob: Job? = null
     private var generation = 0
+    private val ingestLock = Mutex()
 
     fun init(context: Context) {
         ctx = context.applicationContext
-        prefs = Prefs(ctx)
+        prefs = App.prefs
     }
 
     private fun api() = Api(prefs.serverUrl, prefs.pairCode)
@@ -101,12 +102,12 @@ object SyncRepository {
         var backoff = 2_000L
         while (gen == generation) {
             _status.value = SyncStatus.Connecting
-            val closed = kotlinx.coroutines.CompletableDeferred<String?>()
+            val closed = CompletableDeferred<String?>()
             val ws = api().openSocket(prefs.deviceId, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     if (gen != generation) return
                     _status.value = SyncStatus.Connected
-                    scope.launch { refresh() }
+                    scope.launch { refresh(catchUp = true) }
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -142,12 +143,33 @@ object SyncRepository {
         }
     }
 
-    /** 拉取服务器上的最近记录 */
-    suspend fun refresh(): Result<Unit> = withContext(Dispatchers.IO) {
+    private fun seenKey() = "sync_seen_${prefs.pairCode}"
+
+    /** 拉取服务器上的最近记录；catchUp 时把离线期间别的设备发来的内容补进历史 */
+    suspend fun refresh(catchUp: Boolean = false): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val list = api().list(0, 100)
-            _items.value = list.sortedByDescending { it.id }
+            val list = api().list(0, 100).sortedByDescending { it.id }
+            _items.value = list
+            if (catchUp) {
+                val sp = ctx.getSharedPreferences("clipboardx", Context.MODE_PRIVATE)
+                val maxId = list.maxOfOrNull { it.id } ?: 0L
+                val seen = sp.getLong(seenKey(), -1L)
+                if (seen < 0) {
+                    // First connection with this code: don't flood history with old items.
+                    sp.edit().putLong(seenKey(), maxId).apply()
+                } else {
+                    list.filter { it.id > seen && it.device != prefs.deviceId }
+                        .sortedBy { it.id }
+                        .forEach { ingestRemote(it) }
+                    if (maxId > seen) sp.edit().putLong(seenKey(), maxId).apply()
+                }
+            }
         }
+    }
+
+    private fun markSeen(id: Long) {
+        val sp = ctx.getSharedPreferences("clipboardx", Context.MODE_PRIVATE)
+        if (id > sp.getLong(seenKey(), -1L)) sp.edit().putLong(seenKey(), id).apply()
     }
 
     private fun onItem(item: SyncItem) {
@@ -156,7 +178,26 @@ object SyncRepository {
         _items.value = (listOf(item) + cur).take(200)
         if (item.device == prefs.deviceId) return
         _latest.value = item
-        if (prefs.autoCopy) scope.launch { copyToClipboard(item, toast = false) }
+        scope.launch {
+            ingestRemote(item)
+            markSeen(item.id)
+            if (prefs.autoCopy) copyToClipboard(item, toast = false)
+        }
+    }
+
+    /** 把其他设备的条目写入本地历史（来源 = 对方设备名） */
+    private suspend fun ingestRemote(item: SyncItem) = ingestLock.withLock {
+        runCatching {
+            val source = item.deviceName.ifBlank { I18n.t("common.other_device") }
+            val payload = if (item.isImage) {
+                val f = imageFile(item)
+                ClipPayload.Image(f.readBytes(), item.mime ?: "image/png")
+            } else {
+                ClipPayload.Text(item.text ?: return@runCatching)
+            }
+            val ts = item.createdAt.let { if (it in 1_000_000_000_000L..System.currentTimeMillis()) it else System.currentTimeMillis() }
+            App.history.ingest(payload, source, prefs.retention, now = ts)
+        }
     }
 
     /** 把一条记录写入本机剪贴板 */
@@ -172,7 +213,7 @@ object SyncRepository {
             withContext(Dispatchers.Main) { ClipboardHelper.writeText(ctx, text) }
             prefs.lastClipFingerprint = ClipboardHelper.fingerprint(ClipPayload.Text(text))
         }
-        if (toast) toastMain("已复制")
+        if (toast) toastMain(I18n.t("preview.copied"))
     }
 
     /** 下载（或读缓存）图片文件 */
@@ -194,16 +235,20 @@ object SyncRepository {
         f
     }
 
-    /** 发送一条内容到其他设备 */
-    suspend fun send(payload: ClipPayload): Result<SyncItem> = withContext(Dispatchers.IO) {
+    /** 发送一条内容到其他设备；recordInHistory 时同时记入本地历史 */
+    suspend fun send(payload: ClipPayload, recordInHistory: Boolean = true): Result<SyncItem> = withContext(Dispatchers.IO) {
         runCatching {
-            if (!prefs.isPaired) throw ApiException("还没有设置匹配码")
+            if (!prefs.isPaired) throw ApiException(I18n.t("toast.need_pair"))
             val item = when (payload) {
                 is ClipPayload.Text -> api().pushText(prefs.deviceId, prefs.deviceName, payload.text)
+                is ClipPayload.Rich -> api().pushText(prefs.deviceId, prefs.deviceName, payload.text)
                 is ClipPayload.Image -> api().pushImage(prefs.deviceId, prefs.deviceName, payload.bytes, payload.mime)
+                is ClipPayload.Files -> api().pushText(prefs.deviceId, prefs.deviceName, payload.names.joinToString("\n"))
             }
             prefs.lastClipFingerprint = ClipboardHelper.fingerprint(payload)
+            if (recordInHistory) runCatching { App.history.ingest(payload, null, prefs.retention) }
             onItem(item)
+            markSeen(item.id)
             item
         }
     }
@@ -215,11 +260,11 @@ object SyncRepository {
     suspend fun sendClipboard(context: Context, onlyIfNew: Boolean): String? {
         val payload = withContext(Dispatchers.Main) {
             runCatching { ClipboardHelper.read(context) }.getOrNull()
-        } ?: return if (onlyIfNew) null else "剪贴板是空的"
+        } ?: return if (onlyIfNew) null else I18n.t("toast.nothing")
         if (onlyIfNew && ClipboardHelper.fingerprint(payload) == prefs.lastClipFingerprint) return null
         return send(payload).fold(
-            onSuccess = { if (payload is ClipPayload.Image) "图片已发送" else "已发送到其他设备" },
-            onFailure = { "发送失败：${it.message}" },
+            onSuccess = { I18n.t(if (payload is ClipPayload.Image) "toast.image_sent" else "toast.sent") },
+            onFailure = { I18n.t("toast.send_failed", "msg" to it.message) },
         )
     }
 
@@ -230,7 +275,5 @@ object SyncRepository {
         }
     }
 
-    fun toastMain(msg: String) {
-        main.post { Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show() }
-    }
+    fun toastMain(msg: String) = App.toast(msg)
 }

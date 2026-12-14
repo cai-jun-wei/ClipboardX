@@ -6,7 +6,7 @@ import android.content.Intent
 import android.os.Build
 import android.service.quicksettings.TileService
 
-/** 快捷设置磁贴：一键把剪贴板发送到其他设备 */
+/** 快捷设置磁贴：一键把剪贴板记入历史（已配对时同时发送到其他设备） */
 class SendClipboardTile : TileService() {
     @SuppressLint("StartActivityAndCollapseDeprecated")
     override fun onClick() {
