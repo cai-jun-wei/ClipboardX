@@ -51,6 +51,14 @@
 
 ---
 
+## Android
+
+`clipboardx-android.apk` is a full clipboard manager that follows the desktop feature set. It has history with the same smart types, filter tabs, favorites, per-tab pins, groups and aliases; the same search (pinyin, fuzzy, `/regex/`, `type:` / `app:`); smart previews; an encrypted account vault with an **Autofill service** that fills other apps; `.cbx` backups that move between Windows and Android in both directions; themes, font scale and zh-CN / en-US; sync with the desktop; and in-app updates.
+
+Android 10+ only lets the foreground app read the clipboard, so the phone records clips when ClipboardX opens, from the Quick Settings tile, from the notification button, from the share sheet, or from the opt-in **floating bubble**, which opens a compact history panel over any app. OCR and an input method are intentionally not included. See [docs/ANDROID.md](docs/ANDROID.md) for the full PC ↔ Android feature-parity table, permissions and signing notes. **Upgrading from v0.3.x:** uninstall the old APK once; it was signed with a different key.
+
+---
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
@@ -72,7 +80,7 @@ Pre-built binaries are available on [GitHub Releases](https://github.com/cai-jun
 | Platform | Package |
 | :--- | :--- |
 | **Windows (x86_64)** | `clipboardx-windows-x86_64-setup.exe` (Installer) · `ClipboardX-portable.exe` (Portable, single file) · `clipboardx-windows-x86_64-portable.zip` (Portable) |
-| **Android** | `clipboardx-android.apk` (sync companion, debug-signed) |
+| **Android** (8.0+) | `clipboardx-android.apk` (full clipboard manager + sync, debug-signed) |
 
 Only Windows and Android are packaged. macOS and Linux can still be built from source (`cargo build --release -p clipboardx-app`).
 
@@ -90,7 +98,8 @@ Only Windows and Android are packaged. macOS and Linux can still be built from s
 | `clipboardx-sync` | Opt-in multi-device sync client: HTTPS uploads, WebSocket push (system-proxy aware), HTTPS polling fallback |
 | `clipboardx-updater` | Optional Ed25519-signed and SHA-256-verified release updater |
 | `clipboardx-app` | GPUI desktop application assembling shell, history, vault, settings, and theme systems |
-| `android/` | Android companion app (Kotlin) for clipboard sync |
+| `android/core` | Kotlin/JVM port of the core logic (inspector, search + pinyin, retention, `.cbx` format, vault crypto) |
+| `android/app` | Android app (Kotlin + Jetpack Compose + Room): history, vault + Autofill, floating bubble, sync, updater |
 | `sync-server/` | Cloudflare Worker + Durable Object relay for sync ([README](sync-server/README.md)) |
 
 ---

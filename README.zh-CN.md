@@ -50,6 +50,14 @@
 
 ---
 
+## 安卓版
+
+`clipboardx-android.apk` 是功能对齐电脑版的完整剪贴板管理器：历史记录（同样的智能类型识别）、筛选标签、收藏、按标签页固定、分组与备注；同样的检索（拼音、模糊、`/正则/`、`type:` / `app:`）；智能预览；加密账号保险箱，并提供系统**自动填充服务**在其他应用里填账号密码；`.cbx` 备份可在 Windows 与安卓之间双向导入导出；主题、字体大小与中英文界面；与电脑多端同步；应用内更新。
+
+Android 10 起只有前台应用能读剪贴板，所以手机在以下时机记录：打开 ClipboardX、点快捷设置磁贴、点通知栏按钮、分享到 ClipboardX，或打开可选的**悬浮球**——它能在任意应用上方弹出历史面板，单击即复制。按需求未包含 OCR 和输入法。完整的电脑 ↔ 安卓功能对照表、权限与签名说明见 [docs/ANDROID.md](docs/ANDROID.md)。**从 v0.3.x 升级：**旧版签名不同，请先卸载一次旧版再安装。
+
+---
+
 ## 快捷键速查
 
 | 快捷键 | 功能说明 |
@@ -73,6 +81,7 @@
 | **Windows (x86_64)** | `clipboardx-windows-x86_64-setup.exe`（安装器） · `ClipboardX-portable.exe`（便携版，单文件免安装） · `clipboardx-windows-x86_64-portable.zip`（便携版） |
 | **macOS (Apple Silicon)** | `clipboardx-macos-aarch64.dmg` · `clipboardx-macos-aarch64.zip` |
 | **Linux (x86_64)** | `clipboardx-linux-x86_64.AppImage` · `clipboardx-linux-x86_64.tar.gz` |
+| **Android**（8.0+） | `clipboardx-android.apk`（完整剪贴板管理器 + 多端同步，调试签名） |
 
 ---
 
@@ -87,6 +96,8 @@
 | `clipboardx-ocr` | OCR 适配层：系统原生识别与子进程沙箱化离线插件管理 |
 | `clipboardx-updater` | 可选更新器：Ed25519 验签与 SHA-256 校验 |
 | `clipboardx-app` | GPUI 桌面应用：悬浮窗壳层、历史列表、账号保险箱、设置中心与主题动效 |
+| `android/core` | 核心逻辑的 Kotlin/JVM 移植：内容识别、拼音/模糊检索、淘汰策略、`.cbx` 格式、保险箱加密 |
+| `android/app` | 安卓 App（Kotlin + Jetpack Compose + Room）：历史、保险箱与自动填充、悬浮球、同步、更新 |
 
 ---
 
