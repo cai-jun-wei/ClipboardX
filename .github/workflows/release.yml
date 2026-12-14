@@ -22,6 +22,7 @@ jobs:
             target: macos-aarch64
             bin: clipboardx-app
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -204,6 +205,9 @@ jobs:
 
   publish:
     needs: [build, android]
+    # Publish even if one desktop build is unavailable (e.g. no macOS runner), as long
+    # as the workflow was not cancelled and Android built; missing assets are simply absent.
+    if: ${{ !cancelled() && needs.android.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
