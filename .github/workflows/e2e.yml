@@ -52,6 +52,19 @@ jobs:
       - name: Desktop loopback (text + image + clipboard + echo guard)
         run: cargo run -p clipboardx-sync --example e2e_peer -- loopback ${{ env.RELAY }}
 
+      - name: WebSocket through an HTTP proxy (deployed relay only)
+        if: inputs.server != ''
+        shell: pwsh
+        run: |
+          Start-Process -FilePath python -ArgumentList ".github/scripts/connect_proxy.py 8899 proxy.log" -WindowStyle Hidden
+          Start-Sleep 2
+          $env:HTTPS_PROXY = "http://127.0.0.1:8899"
+          cargo run -p clipboardx-sync --example e2e_peer -- loopback ${{ env.RELAY }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content proxy.log
+          $hostName = ([Uri]"${{ env.RELAY }}").Host
+          if (-not (Select-String -Path proxy.log -Pattern "CONNECT $hostName" -Quiet)) { Write-Error "websocket did not use the proxy"; exit 1 }
+
       - name: Relay log
         if: always()
         shell: pwsh

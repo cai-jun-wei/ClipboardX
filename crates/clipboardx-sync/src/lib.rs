@@ -10,7 +10,6 @@ use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::io::{Cursor, ErrorKind};
-use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -22,9 +21,17 @@ use reqwest::Url;
 use serde::Deserialize;
 use tungstenite::Message;
 
+mod proxy;
+
 const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 const SOCKET_POLL: Duration = Duration::from_millis(800);
 const PING_EVERY: Duration = Duration::from_secs(30);
+/// Poll interval when the WebSocket cannot get through and we fall back to HTTP.
+const POLL_EVERY: Duration = Duration::from_secs(2);
+/// How long to stay on HTTP polling before trying the WebSocket again.
+const POLL_MODE_FOR: Duration = Duration::from_secs(300);
+/// WebSocket failures in a row before falling back to polling.
+const WS_FAILS_BEFORE_POLL: u32 = 2;
 const MAX_UPLOAD_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_UPLOAD_TEXT_BYTES: usize = 256 * 1024;
 const ECHO_WINDOW: Duration = Duration::from_secs(8);
@@ -503,13 +510,41 @@ fn receive_loop(
     // existing history is not replayed into the clipboard.
     let last_id = AtomicI64::new(0);
     let mut backoff = Duration::from_secs(2);
+    let mut ws_fails = 0u32;
     while !stop.load(Ordering::Acquire) {
-        set_status(status, SyncStatus::Connecting);
-        match run_connection(api, params, stop, status, echo, on_remote, &last_id) {
-            Ok(()) => backoff = Duration::from_secs(2),
-            Err(err) => {
-                tracing::warn!(error = %err, "sync connection dropped");
-                set_status(status, SyncStatus::Error(err.to_string()));
+        if ws_fails >= WS_FAILS_BEFORE_POLL {
+            // The WebSocket cannot get through (blocked network, proxy that drops
+            // upgrades...). Plain HTTPS usually still works, so poll for a while.
+            match run_polling(api, params, stop, status, echo, on_remote, &last_id) {
+                Ok(()) => {
+                    ws_fails = 0;
+                    backoff = Duration::from_secs(2);
+                    continue;
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "sync polling failed");
+                    set_status(status, SyncStatus::Error(err.to_string()));
+                }
+            }
+        } else {
+            set_status(status, SyncStatus::Connecting);
+            match run_connection(api, params, stop, status, echo, on_remote, &last_id) {
+                Ok(()) => {
+                    backoff = Duration::from_secs(2);
+                    ws_fails = 0;
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "sync connection dropped");
+                    if status.get() == SyncStatus::Connected {
+                        ws_fails = 0;
+                    } else {
+                        ws_fails += 1;
+                    }
+                    set_status(status, SyncStatus::Error(err.to_string()));
+                    if ws_fails >= WS_FAILS_BEFORE_POLL {
+                        continue;
+                    }
+                }
             }
         }
         let until = Instant::now() + backoff;
@@ -584,6 +619,29 @@ fn catch_up(
     Ok(())
 }
 
+/// Fallback receive path: poll the history over HTTPS. Returns `Ok` after
+/// `POLL_MODE_FOR` so the caller retries the WebSocket.
+fn run_polling(
+    api: &Api,
+    params: &SyncParams,
+    stop: &AtomicBool,
+    status: &StatusCell,
+    echo: &Mutex<EchoGuard>,
+    on_remote: &RemoteHandler,
+    last_id: &AtomicI64,
+) -> Result<(), SyncError> {
+    let started = Instant::now();
+    while !stop.load(Ordering::Acquire) && started.elapsed() < POLL_MODE_FOR {
+        catch_up(api, params, echo, on_remote, last_id)?;
+        set_status(status, SyncStatus::Connected);
+        let until = Instant::now() + POLL_EVERY;
+        while Instant::now() < until && !stop.load(Ordering::Acquire) {
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+    Ok(())
+}
+
 fn run_connection(
     api: &Api,
     params: &SyncParams,
@@ -599,13 +657,15 @@ fn run_connection(
         .ok_or_else(|| SyncError::BadUrl("missing host".to_owned()))?
         .to_owned();
     let port = url.port_or_known_default().unwrap_or(443);
-    let addr = (host.as_str(), port)
-        .to_socket_addrs()
-        .map_err(|e| SyncError::Socket(e.to_string()))?
-        .next()
-        .ok_or_else(|| SyncError::Socket(format!("cannot resolve {host}")))?;
-    let tcp = TcpStream::connect_timeout(&addr, HTTP_TIMEOUT)
-        .map_err(|e| SyncError::Socket(e.to_string()))?;
+    let (tcp, via) = proxy::connect(&host, port, HTTP_TIMEOUT).map_err(|e| {
+        SyncError::Socket(match proxy::proxy_for(&host) {
+            Some(p) => format!("{e}（经代理 {}:{}）", p.host, p.port),
+            None => e.to_string(),
+        })
+    })?;
+    if let Some(p) = via {
+        tracing::info!(proxy = %format!("{}:{}", p.host, p.port), "sync websocket via proxy");
+    }
     tcp.set_read_timeout(Some(HTTP_TIMEOUT))
         .map_err(|e| SyncError::Socket(e.to_string()))?;
     let ctl = tcp
