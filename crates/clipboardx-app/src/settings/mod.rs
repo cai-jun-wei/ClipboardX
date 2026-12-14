@@ -28,8 +28,8 @@ use crate::theme::{
     ui_font_family, ui_weight_bold,
 };
 
-const REPO_URL: &str = "https://github.com/ifSadEveryDay/ClipboardX";
-const ISSUES_URL: &str = "https://github.com/ifSadEveryDay/ClipboardX/issues";
+const REPO_URL: &str = "https://github.com/cai-jun-wei/ClipboardX";
+const ISSUES_URL: &str = "https://github.com/cai-jun-wei/ClipboardX/issues";
 const NOTICES_URL: &str = "https://github.com/GXSZone/ClipboardX/blob/main/LICENSE-MIT";
 
 const KEEP_DAYS_OPTIONS: &[u32] = &[7, 30, 90, 365];

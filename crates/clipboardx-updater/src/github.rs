@@ -8,13 +8,13 @@ use crate::manifest::{current_platform_key, is_newer_semver};
 
 // Keep these in sync with `manifest::RELEASE_REPO_SLUG`.
 const DEFAULT_GITHUB_RELEASES_URL: &str =
-    "https://api.github.com/repos/ifSadEveryDay/ClipboardX/releases";
+    "https://api.github.com/repos/cai-jun-wei/ClipboardX/releases";
 const DEFAULT_GITHUB_LATEST_WEB_URL: &str =
-    "https://github.com/ifSadEveryDay/ClipboardX/releases/latest";
+    "https://github.com/cai-jun-wei/ClipboardX/releases/latest";
 const DEFAULT_GITHUB_RELEASE_TAG_BASE_URL: &str =
-    "https://github.com/ifSadEveryDay/ClipboardX/releases/tag";
+    "https://github.com/cai-jun-wei/ClipboardX/releases/tag";
 const DEFAULT_GITHUB_DOWNLOAD_BASE_URL: &str =
-    "https://github.com/ifSadEveryDay/ClipboardX/releases/download";
+    "https://github.com/cai-jun-wei/ClipboardX/releases/download";
 
 #[derive(Debug, Deserialize)]
 struct GitHubReleaseDto {
@@ -271,13 +271,13 @@ mod tests {
             tag_name: tag.to_owned(),
             draft: false,
             prerelease,
-            html_url: format!("https://github.com/ifSadEveryDay/ClipboardX/releases/tag/{tag}"),
+            html_url: format!("https://github.com/cai-jun-wei/ClipboardX/releases/tag/{tag}"),
             body: "### ✨ 新增\n- **左右键**切换标签\n".to_owned(),
             published_at: Some("2026-12-09T07:00:00Z".to_owned()),
             assets: vec![GitHubAssetDto {
                 name: "clipboardx-windows-x86_64-portable.zip".to_owned(),
                 browser_download_url: format!(
-                    "https://github.com/ifSadEveryDay/ClipboardX/releases/download/{tag}/clipboardx-windows-x86_64-portable.zip"
+                    "https://github.com/cai-jun-wei/ClipboardX/releases/download/{tag}/clipboardx-windows-x86_64-portable.zip"
                 ),
                 digest: Some(format!("sha256:{}", "ab".repeat(32))),
             }],
@@ -320,12 +320,12 @@ mod tests {
     fn extracts_release_tag_from_redirect_url() {
         assert_eq!(
             extract_release_tag_from_url(
-                "https://github.com/ifSadEveryDay/ClipboardX/releases/tag/v0.2.0/?foo=1"
+                "https://github.com/cai-jun-wei/ClipboardX/releases/tag/v0.2.0/?foo=1"
             ),
             Some("v0.2.0".to_owned())
         );
         assert_eq!(
-            extract_release_tag_from_url("https://github.com/ifSadEveryDay/ClipboardX/releases"),
+            extract_release_tag_from_url("https://github.com/cai-jun-wei/ClipboardX/releases"),
             None
         );
     }

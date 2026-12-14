@@ -14,11 +14,11 @@ pub const RELEASE_MANIFEST_ASSET_NAME: &str = "clipboardx-manifest.json";
 pub const DEFAULT_RELEASE_PUBLIC_KEY_HEX: &str = "";
 
 /// GitHub repository (`owner/name`) whose Releases this build updates from.
-pub const RELEASE_REPO_SLUG: &str = "ifSadEveryDay/ClipboardX";
+pub const RELEASE_REPO_SLUG: &str = "cai-jun-wei/ClipboardX";
 
 /// Every update download must start with this prefix when the manifest is unsigned.
 pub const RELEASE_DOWNLOAD_PREFIX: &str =
-    "https://github.com/ifSadEveryDay/ClipboardX/releases/download/";
+    "https://github.com/cai-jun-wei/ClipboardX/releases/download/";
 
 /// Returns `true` when `url` points at a release asset of [`RELEASE_REPO_SLUG`].
 pub fn is_trusted_release_url(url: &str) -> bool {
