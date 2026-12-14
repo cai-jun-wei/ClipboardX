@@ -96,6 +96,7 @@ pub enum SettingsTab {
     VaultPrivacy,
     StorageBackup,
     OcrPlugins,
+    Sync,
     AboutUpdates,
 }
 
@@ -106,6 +107,7 @@ impl SettingsTab {
         Self::VaultPrivacy,
         Self::StorageBackup,
         Self::OcrPlugins,
+        Self::Sync,
         Self::AboutUpdates,
     ];
 
@@ -116,6 +118,7 @@ impl SettingsTab {
             Self::VaultPrivacy => "settings.nav.vault_privacy",
             Self::StorageBackup => "settings.nav.storage_backup",
             Self::OcrPlugins => "settings.nav.ocr_plugins",
+            Self::Sync => "settings.nav.sync",
             Self::AboutUpdates => "settings.nav.about_updates",
         }
     }
@@ -260,9 +263,72 @@ pub struct AppConfig {
     pub update_channel: UpdateChannel,
     #[serde(default)]
     pub ignored_update_version: Option<String>,
+    /// Opt-in multi-device sync through a self-hosted relay; disabled by default.
+    #[serde(default)]
+    pub sync: SyncSettings,
     /// Schema revision of the stored file; `0` for files written before revisions existed.
     #[serde(default)]
     pub config_revision: u32,
+}
+
+/// Multi-device clipboard sync linked by a shared pairing code (no account, no login).
+///
+/// Sync is the only feature that sends clipboard content off the machine, so it stays off
+/// until the user enables it and points it at their own relay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyncSettings {
+    pub enabled: bool,
+    /// Relay base URL, e.g. `https://clipboardx-sync.<name>.workers.dev`.
+    pub server_url: String,
+    /// Shared pairing code; every device using the same code shares one history.
+    pub pair_code: String,
+    /// Random per-install id used to skip echoes of this device's own uploads.
+    pub device_id: String,
+    pub device_name: String,
+    /// Write items received from other devices straight into the system clipboard.
+    pub auto_write_clipboard: bool,
+    /// Upload copied images as well as text.
+    pub send_images: bool,
+}
+
+impl Default for SyncSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            server_url: String::new(),
+            pair_code: String::new(),
+            device_id: String::new(),
+            device_name: String::new(),
+            auto_write_clipboard: true,
+            send_images: true,
+        }
+    }
+}
+
+impl SyncSettings {
+    /// Whether enough is configured to open a connection.
+    pub fn is_ready(&self) -> bool {
+        self.enabled
+            && !self.server_url.trim().is_empty()
+            && is_valid_pair_code(&normalize_pair_code(&self.pair_code))
+    }
+}
+
+/// Uppercases a user-typed pairing code and strips spaces and dashes.
+pub fn normalize_pair_code(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
+/// Pairing codes are 6 to 16 characters from `A-Z` and `2-9`, matching the relay's check.
+pub fn is_valid_pair_code(code: &str) -> bool {
+    (6..=16).contains(&code.len())
+        && code
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || ('2'..='9').contains(&c))
 }
 
 impl AppConfig {
@@ -330,6 +396,7 @@ impl Default for AppConfig {
             background_auto_update: false,
             update_channel: UpdateChannel::Stable,
             ignored_update_version: None,
+            sync: SyncSettings::default(),
             config_revision: CONFIG_REVISION,
         }
     }
@@ -337,6 +404,33 @@ impl Default for AppConfig {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn pair_code_normalizes_and_validates() {
+        assert_eq!(normalize_pair_code(" ab cd-23 45 "), "ABCD2345");
+        assert!(is_valid_pair_code("ABCD2345"));
+        assert!(!is_valid_pair_code("ABC"));
+        assert!(!is_valid_pair_code("ABCD0001"));
+        assert!(!is_valid_pair_code("abcd2345"));
+    }
+
+    #[test]
+    fn sync_is_off_by_default_and_old_configs_parse() {
+        let cfg = AppConfig::default();
+        assert!(!cfg.sync.enabled);
+        assert!(!cfg.sync.is_ready());
+        let mut ready = SyncSettings {
+            enabled: true,
+            server_url: "https://relay.example".to_owned(),
+            pair_code: "abcd-2345".to_owned(),
+            ..SyncSettings::default()
+        };
+        assert!(ready.is_ready());
+        ready.pair_code = "x".to_owned();
+        assert!(!ready.is_ready());
+        let defaults = SyncSettings::default();
+        assert!(defaults.send_images && defaults.auto_write_clipboard);
+    }
     use super::*;
 
     #[test]

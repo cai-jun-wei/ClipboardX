@@ -13,14 +13,14 @@ use clipboardx_core::{
     VaultService,
 };
 use clipboardx_model::{
-    AppConfig, ClipItemId, ClipKind, ClipSummary, ClipboardPayload, ClipboardXError,
-    ForegroundWindowToken, HotkeyEventKind, PasteActionMode, PlatformBridge, SecretStore,
-    UpdateClient, UpdateReleaseInfo, VaultEntry,
+    AppConfig, CapturedClipboardEvent, ClipItemId, ClipKind, ClipSummary, ClipboardPayload,
+    ClipboardXError, ForegroundWindowToken, HotkeyEventKind, PasteActionMode, PlatformBridge,
+    SecretStore, UpdateClient, UpdateReleaseInfo, VaultEntry,
 };
 use clipboardx_ocr::{
     InstalledOcrPlugin, OcrPluginManager, native_provider, resolve_active_provider,
 };
-use clipboardx_platform::clipboard::ClipboardWatcherHandle;
+use clipboardx_platform::clipboard::{ClipboardWatcherHandle, write_clipboard_payload};
 use clipboardx_platform::hotkey::TriggerOutcome;
 use clipboardx_platform::{
     AutofillAction, CaptureGate, DesktopPlatformBridge, DesktopSessionDiagnostics, HotkeyService,
@@ -29,6 +29,7 @@ use clipboardx_platform::{
     sync_launch_at_startup,
 };
 use clipboardx_storage::{BlobStore, HistoryStore, OsSecretStore, VaultStore, crypto::CryptoKeys};
+use clipboardx_sync::{RemoteClip, SyncEngine, SyncParams, SyncStatus, generate_device_id};
 use clipboardx_updater::{
     GitHubUpdateClient, apply_atomic_binary_replacement, can_self_update_directory,
     cleanup_stale_backup, download_release,
@@ -170,6 +171,7 @@ pub struct AppRuntime {
     pub last_foreground: Mutex<Option<ForegroundWindowToken>>,
     image_cache: RefCell<SharedImageLruCache>,
     _watcher: Mutex<Option<ClipboardWatcherHandle>>,
+    sync_engine: Arc<Mutex<Option<SyncEngine>>>,
     ui_rx: Mutex<Receiver<UiEvent>>,
     ui_tx: Sender<UiEvent>,
 }
@@ -235,7 +237,9 @@ impl AppRuntime {
             ui_tx.clone(),
         );
 
+        let sync_engine: Arc<Mutex<Option<SyncEngine>>> = Arc::new(Mutex::new(None));
         let watcher = {
+            let sync_slot = Arc::clone(&sync_engine);
             let service = service.clone();
             let config_arc = Arc::clone(&shared_config);
             let paused_flag = Arc::clone(&paused);
@@ -254,8 +258,20 @@ impl AppRuntime {
                         .map(|c| c.clone())
                         .unwrap_or_else(|_| AppConfig::default());
                     let is_image = event.payload.kind() == ClipKind::Image;
+                    // Only clone the payload when a sync connection is actually running.
+                    let sync_copy = sync_slot
+                        .lock()
+                        .ok()
+                        .filter(|slot| slot.is_some())
+                        .map(|_| event.payload.clone());
                     match service.ingest_event(event, &cfg_snap) {
                         Ok(Some(id)) => {
+                            if let Some(payload) = sync_copy
+                                && let Ok(slot) = sync_slot.lock()
+                                && let Some(engine) = slot.as_ref()
+                            {
+                                engine.push(&payload);
+                            }
                             if is_image && cfg_snap.auto_ocr_native {
                                 if let Ok(mut set) = in_flight.lock() {
                                     set.insert(id);
@@ -339,7 +355,7 @@ impl AppRuntime {
         );
 
         let thumbs_dir = paths.data_dir.join("thumbs");
-        Ok(Rc::new(Self {
+        let runtime = Rc::new(Self {
             data_dir: paths.data_dir,
             history_db_path: paths.history_db_path,
             vault_db_path: paths.vault_db_path,
@@ -369,9 +385,94 @@ impl AppRuntime {
             last_foreground: Mutex::new(None),
             image_cache: RefCell::new((HashMap::new(), VecDeque::new())),
             _watcher: Mutex::new(watcher),
+            sync_engine,
             ui_rx: Mutex::new(ui_rx),
             ui_tx,
-        }))
+        });
+        runtime.restart_sync();
+        Ok(runtime)
+    }
+
+    /// Stops any running sync connection and starts a new one from the current settings.
+    pub fn restart_sync(&self) {
+        if let Ok(mut slot) = self.sync_engine.lock() {
+            *slot = None;
+        }
+        let mut needs_save = false;
+        let cfg = match self.config.lock() {
+            Ok(mut cfg) => {
+                if cfg.sync.enabled && cfg.sync.device_id.is_empty() {
+                    cfg.sync.device_id = generate_device_id();
+                    needs_save = true;
+                }
+                cfg.clone()
+            }
+            Err(_) => return,
+        };
+        if needs_save {
+            let store = self.config_store.clone();
+            let to_save = cfg.clone();
+            thread::spawn(move || {
+                let _ = store.save(&to_save);
+            });
+        }
+        if !cfg.sync.is_ready() {
+            return;
+        }
+
+        let params = SyncParams {
+            server_url: cfg.sync.server_url.trim().to_owned(),
+            pair_code: clipboardx_model::normalize_pair_code(&cfg.sync.pair_code),
+            device_id: cfg.sync.device_id.clone(),
+            device_name: effective_device_name(&cfg.sync.device_name),
+            send_images: cfg.sync.send_images,
+        };
+        let service = self.service.clone();
+        let config = Arc::clone(&self.config);
+        let tx = self.ui_tx.clone();
+        let suppressor = self.suppressor.clone();
+        let on_remote = Box::new(move |clip: RemoteClip| {
+            let cfg = config
+                .lock()
+                .map(|c| c.clone())
+                .unwrap_or_else(|_| AppConfig::default());
+            let event = CapturedClipboardEvent {
+                payload: clip.payload.clone(),
+                source_app_name: Some(format!("{} · 同步", clip.device_name)),
+                source_app_id: Some(SYNC_SOURCE_APP_ID.to_owned()),
+                captured_at_ms: unix_now_ms(),
+            };
+            if let Err(err) = service.ingest_event(event, &cfg) {
+                tracing::warn!(error = %err, "sync item ingestion failed");
+            }
+            if cfg.sync.auto_write_clipboard
+                && let Err(err) = write_clipboard_payload(&clip.payload, &suppressor)
+            {
+                tracing::warn!(error = %err, "sync clipboard write failed");
+            }
+            let _ = tx.send(UiEvent::HistoryUpdated);
+        });
+        let status_tx = self.ui_tx.clone();
+        let on_status = Box::new(move || {
+            let _ = status_tx.send(UiEvent::ConfigUpdated);
+        });
+        match SyncEngine::start(params, on_remote, on_status) {
+            Ok(engine) => {
+                if let Ok(mut slot) = self.sync_engine.lock() {
+                    *slot = Some(engine);
+                }
+            }
+            Err(err) => tracing::warn!(error = %err, "sync start failed"),
+        }
+    }
+
+    /// Current sync connection state for the settings page.
+    pub fn sync_status(&self) -> SyncStatus {
+        self.sync_engine
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(SyncEngine::status))
+            .unwrap_or(SyncStatus::Stopped)
     }
 
     pub fn notify_ui(&self, ev: UiEvent) {
@@ -534,9 +635,11 @@ impl AppRuntime {
     pub fn update_config(&self, mutator: impl FnOnce(&mut AppConfig)) -> AppConfig {
         let mut prev_locale = clipboardx_model::Locale::ZhCn;
         let mut prev_startup = false;
+        let mut prev_sync = None;
         let snapshot = if let Ok(mut cfg) = self.config.lock() {
             prev_locale = cfg.locale;
             prev_startup = cfg.launch_at_startup;
+            prev_sync = Some(cfg.sync.clone());
             mutator(&mut cfg);
             cfg.clone()
         } else {
@@ -548,6 +651,9 @@ impl AppRuntime {
         }
         crate::theme::set_font_scale(snapshot.font_scale.factor());
         self.capture_gate.update_from_config(&snapshot);
+        if prev_sync.as_ref() != Some(&snapshot.sync) {
+            self.restart_sync();
+        }
         self.notify_ui(UiEvent::ConfigUpdated);
 
         let store = self.config_store.clone();
@@ -1335,6 +1441,29 @@ fn download_rapidocr_manifest_and_install(
 
 /// The version this build reports and updates from: the release tag when CI built it
 /// (`CLIPBOARDX_BUILD_VERSION`, e.g. `v0.3.4-custom.5`), else the crate version.
+/// `source_app_id` recorded on history items that arrived from another device.
+pub const SYNC_SOURCE_APP_ID: &str = "clipboardx.sync";
+
+/// The device name other devices see; falls back to the OS host name.
+pub fn effective_device_name(configured: &str) -> String {
+    let trimmed = configured.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_owned();
+    }
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .filter(|h| !h.trim().is_empty())
+        .unwrap_or_else(|| "ClipboardX 桌面端".to_owned())
+}
+
+fn unix_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 pub fn app_version() -> &'static str {
     option_env!("CLIPBOARDX_BUILD_VERSION")
         .map(str::trim)

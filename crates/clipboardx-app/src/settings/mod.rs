@@ -4,7 +4,7 @@ use std::time::Duration;
 use clipboardx_model::{
     AppConfig, CapsuleExpandTrigger, HotkeyTriggerMode, LayoutSpec, Locale, PasteActionMode,
     PopupPosition, RgbHex, SettingsTab, ThemeId, ThemeMode, UiFontScale, UpdateChannel,
-    VaultUnlockPolicy, WindowBlurBehavior,
+    VaultUnlockPolicy, WindowBlurBehavior, is_valid_pair_code, normalize_pair_code,
 };
 use clipboardx_ocr::InstalledOcrPlugin;
 use clipboardx_platform::{
@@ -12,6 +12,7 @@ use clipboardx_platform::{
     is_own_process_foreground, is_reserved_system_hotkey, list_running_desktop_apps,
     open_external_url, reveal_file_in_os, start_hotkey_capture,
 };
+use clipboardx_sync::SyncStatus;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -60,6 +61,11 @@ pub struct SettingsView {
     vault_pass_status: Option<(String, bool)>,
     cbx_pass_input: Entity<InputState>,
     cbx_pass_expanded: bool,
+    sync_server_input: Entity<InputState>,
+    sync_code_input: Entity<InputState>,
+    sync_name_input: Entity<InputState>,
+    sync_message: Option<(String, bool)>,
+    sync_generating: bool,
     storage_status: Option<String>,
     ocr_status: Option<String>,
     cached_total_count: u64,
@@ -97,6 +103,24 @@ impl SettingsView {
             InputState::new(window, cx)
                 .masked(true)
                 .placeholder(t!("settings.storage.cbx_pass_placeholder").to_string())
+        });
+        let sync_server_input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx)
+                .placeholder(t!("settings.sync.server_placeholder").to_string());
+            state.set_value(cfg.sync.server_url.clone(), window, cx);
+            state
+        });
+        let sync_code_input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx)
+                .placeholder(t!("settings.sync.code_placeholder").to_string());
+            state.set_value(cfg.sync.pair_code.clone(), window, cx);
+            state
+        });
+        let sync_name_input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx)
+                .placeholder(t!("settings.sync.device_name_placeholder").to_string());
+            state.set_value(cfg.sync.device_name.clone(), window, cx);
+            state
         });
         let vault_old_pass_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -161,6 +185,11 @@ impl SettingsView {
             vault_pass_status: None,
             cbx_pass_input,
             cbx_pass_expanded: false,
+            sync_server_input,
+            sync_code_input,
+            sync_name_input,
+            sync_message: None,
+            sync_generating: false,
             storage_status: None,
             ocr_status: None,
             cached_total_count: 0,
@@ -191,6 +220,7 @@ impl SettingsView {
         self.hotkey_error = None;
         self.vault_pass_changing = false;
         self.vault_pass_status = None;
+        self.sync_message = None;
         self.refresh_tab_metrics(tab);
         cx.notify();
     }
@@ -241,6 +271,9 @@ impl SettingsView {
             &self.cbx_pass_input,
             &self.vault_old_pass_input,
             &self.vault_new_pass_input,
+            &self.sync_server_input,
+            &self.sync_code_input,
+            &self.sync_name_input,
         ] {
             if input.update(cx, |s, cx| {
                 gpui_kit::EntityInputHandler::marked_text_range(s, window, cx).is_some()
@@ -676,6 +709,10 @@ impl Render for SettingsView {
                 t!("settings.ocr.title").to_string(),
                 self.render_ocr_plugins(&cfg, &palette, cx),
             ),
+            SettingsTab::Sync => (
+                t!("settings.sync.title").to_string(),
+                self.render_sync(&cfg, &palette, cx),
+            ),
             SettingsTab::AboutUpdates => (
                 t!("settings.about.title").to_string(),
                 self.render_about_updates(&cfg, &palette, cx),
@@ -886,6 +923,299 @@ impl Render for SettingsView {
                             .child(div().w_full().child(content)),
                     ),
             )
+    }
+}
+
+impl SettingsView {
+    /// Saves the sync form fields and restarts the connection.
+    fn save_sync_settings(&mut self, cx: &mut Context<'_, Self>) {
+        let server = self.sync_server_input.read(cx).value().trim().to_owned();
+        let code = normalize_pair_code(self.sync_code_input.read(cx).value().as_ref());
+        let name = self.sync_name_input.read(cx).value().trim().to_owned();
+        if server.is_empty() {
+            self.sync_message = Some((t!("settings.sync.need_server").to_string(), false));
+            cx.notify();
+            return;
+        }
+        if !is_valid_pair_code(&code) {
+            self.sync_message = Some((t!("settings.sync.invalid_code").to_string(), false));
+            cx.notify();
+            return;
+        }
+        self.runtime.update_config(|c| {
+            c.sync.server_url = server;
+            c.sync.pair_code = code;
+            c.sync.device_name = name;
+            c.sync.enabled = true;
+        });
+        self.sync_message = Some((t!("settings.sync.saved").to_string(), true));
+        cx.notify();
+    }
+
+    /// Asks the relay for a new pairing code off the UI thread and fills it in.
+    fn generate_sync_code(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let server = self.sync_server_input.read(cx).value().trim().to_owned();
+        if server.is_empty() {
+            self.sync_message = Some((t!("settings.sync.need_server").to_string(), false));
+            cx.notify();
+            return;
+        }
+        self.sync_generating = true;
+        self.sync_message = None;
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { clipboardx_sync::request_pair_code(&server) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |view, win, cx| {
+                view.sync_generating = false;
+                match result {
+                    Ok(code) => {
+                        view.sync_code_input
+                            .update(cx, |s, cx| s.set_value(code, win, cx));
+                    }
+                    Err(err) => view.sync_message = Some((err.to_string(), false)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Renders the multi-device sync page: relay address, pairing code, and options.
+    fn render_sync(
+        &self,
+        cfg: &AppConfig,
+        palette: &ThemePalette,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let rt_enable = Rc::clone(&self.runtime);
+        let rt_write = Rc::clone(&self.runtime);
+        let rt_images = Rc::clone(&self.runtime);
+
+        let (status_text, status_color) = match self.runtime.sync_status() {
+            SyncStatus::Stopped => (
+                t!("settings.sync.status_stopped").to_string(),
+                palette.text_muted,
+            ),
+            SyncStatus::Connecting => (
+                t!("settings.sync.status_connecting").to_string(),
+                palette.text_secondary,
+            ),
+            SyncStatus::Connected => (
+                t!("settings.sync.status_connected").to_string(),
+                palette.accent_green,
+            ),
+            SyncStatus::Error(msg) => (
+                t!("settings.sync.status_error", msg = msg).to_string(),
+                palette.accent_red,
+            ),
+        };
+
+        let field = |label: String, input: &Entity<InputState>, id: &'static str| {
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .text_size(crate::theme::fs(11.0))
+                        .line_height(crate::theme::fs(14.0))
+                        .text_color(palette.text_secondary)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .id(id)
+                        .w_full()
+                        .h(px(28.0))
+                        .rounded(px(6.0))
+                        .bg(palette.bg_surface)
+                        .px(px(9.0))
+                        .flex()
+                        .items_center()
+                        .child(
+                            Input::new(input)
+                                .appearance(false)
+                                .bordered(false)
+                                .focus_bordered(false)
+                                .text_size(crate::theme::fs(11.0)),
+                        ),
+                )
+        };
+
+        let small_btn = |id: &'static str, label: String, primary: bool| {
+            div()
+                .id(id)
+                .cursor_pointer()
+                .flex_shrink_0()
+                .h(px(28.0))
+                .px(px(11.0))
+                .rounded(px(6.0))
+                .bg(if primary {
+                    palette.accent_blue
+                } else {
+                    palette.bg_surface
+                })
+                .hover(|s| if primary { s } else { s.bg(palette.bg_hover) })
+                .flex()
+                .items_center()
+                .text_size(crate::theme::fs(10.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if primary {
+                    palette.accent_on_primary
+                } else {
+                    palette.text_primary
+                })
+                .child(label)
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(11.0))
+            .child(
+                soft_group(10.0, 14.0, 10.0, palette)
+                    .child(clean_toggle_row(
+                        "toggle-sync-enabled",
+                        &t!("settings.sync.enable"),
+                        &t!("settings.sync.enable_sub"),
+                        cfg.sync.enabled,
+                        palette,
+                        cx.listener(move |_, _, _, cx| {
+                            rt_enable.update_config(|c| c.sync.enabled = !c.sync.enabled);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .text_size(crate::theme::fs(10.0))
+                            .line_height(crate::theme::fs(14.0))
+                            .text_color(status_color)
+                            .child(status_text),
+                    ),
+            )
+            .child(section_header(&t!("settings.sync.server"), None, palette))
+            .child(
+                soft_group(10.0, 12.0, 9.0, palette)
+                    .child(field(
+                        t!("settings.sync.server").to_string(),
+                        &self.sync_server_input,
+                        "sync-server-field",
+                    ))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_end()
+                            .gap(px(6.0))
+                            .child(div().flex_1().min_w_0().child(field(
+                                t!("settings.sync.code").to_string(),
+                                &self.sync_code_input,
+                                "sync-code-field",
+                            )))
+                            .child(
+                                small_btn(
+                                    "sync-generate-btn",
+                                    if self.sync_generating {
+                                        t!("settings.sync.generating").to_string()
+                                    } else {
+                                        t!("settings.sync.generate").to_string()
+                                    },
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, win, cx| {
+                                        if !was_blind_drag_consumed() && !this.sync_generating {
+                                            this.generate_sync_code(win, cx);
+                                        }
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(field(
+                        t!("settings.sync.device_name").to_string(),
+                        &self.sync_name_input,
+                        "sync-name-field",
+                    ))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(crate::theme::fs(10.0))
+                                    .line_height(crate::theme::fs(13.0))
+                                    .text_color(match &self.sync_message {
+                                        Some((_, true)) => palette.accent_green,
+                                        Some((_, false)) => palette.accent_red,
+                                        None => palette.text_muted,
+                                    })
+                                    .child(
+                                        self.sync_message
+                                            .as_ref()
+                                            .map(|(m, _)| m.clone())
+                                            .unwrap_or_default(),
+                                    ),
+                            )
+                            .child(
+                                small_btn(
+                                    "sync-save-btn",
+                                    t!("settings.sync.save").to_string(),
+                                    true,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        if !was_blind_drag_consumed() {
+                                            this.save_sync_settings(cx);
+                                        }
+                                    },
+                                )),
+                            ),
+                    ),
+            )
+            .child(
+                soft_group(10.0, 14.0, 10.0, palette)
+                    .child(clean_toggle_row(
+                        "toggle-sync-auto-write",
+                        &t!("settings.sync.auto_write"),
+                        &t!("settings.sync.auto_write_sub"),
+                        cfg.sync.auto_write_clipboard,
+                        palette,
+                        cx.listener(move |_, _, _, cx| {
+                            rt_write.update_config(|c| {
+                                c.sync.auto_write_clipboard = !c.sync.auto_write_clipboard;
+                            });
+                            cx.notify();
+                        }),
+                    ))
+                    .child(clean_toggle_row(
+                        "toggle-sync-images",
+                        &t!("settings.sync.send_images"),
+                        &t!("settings.sync.send_images_sub"),
+                        cfg.sync.send_images,
+                        palette,
+                        cx.listener(move |_, _, _, cx| {
+                            rt_images.update_config(|c| c.sync.send_images = !c.sync.send_images);
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(crate::theme::fs(10.0))
+                    .line_height(crate::theme::fs(14.0))
+                    .text_color(palette.text_muted)
+                    .child(t!("settings.sync.privacy_note").to_string()),
+            )
+            .into_any_element()
     }
 }
 
