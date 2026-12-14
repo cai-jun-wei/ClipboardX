@@ -9,6 +9,8 @@ ClipboardX 可以通过一个**你自己部署的 Cloudflare 免费中转**，�
 
 ## 1. 部署中转（约 3 分钟）
 
+中转代码在仓库的 [`sync-server/`](../sync-server/)，部署细节（API 令牌部署、绑定域名、本地开发、API）见 [`sync-server/README.md`](../sync-server/README.md)。
+
 需要 Node.js 22.19+ 和一个 Cloudflare 账号。
 
 ```bash
@@ -47,7 +49,7 @@ npx wrangler deploy
 
 ## 3. Android
 
-APK 由 GitHub Actions 的 **Android APK** 工作流构建（Actions 页面下载 `clipboardx-android`），也可以本地构建：
+从 [Releases](https://github.com/cai-jun-wei/ClipboardX/releases) 下载 `clipboardx-android.apk`（目前是调试签名，安装时需允许“未知来源”）。每次推送也会由 **Android APK** 工作流构建，或本地构建：
 
 ```bash
 cd android
@@ -63,6 +65,23 @@ cd android
   3. 在任意 App 里选中文字或图片 → 分享 → ClipboardX。
 - 点列表里的条目即可复制；长按展开长文本。
 
+## 网络与代理
+
+- **桌面端**：上传和拉取走 HTTPS，实时推送走 WebSocket，两者都会使用系统代理：先看环境变量 `HTTPS_PROXY` / `ALL_PROXY` / `HTTP_PROXY`，再看 Windows 系统代理（Clash、v2rayN 等开启“系统代理”时写入的设置）。支持 HTTP 代理和不带认证的 SOCKS5。`localhost`、`127.*` 不走代理。
+- **自动回退**：WebSocket 连续两次连不上时，改为每 2 秒用 HTTPS 拉取一次新内容，状态仍显示“已连接”；5 分钟后再试 WebSocket。
+- **Android**：使用系统代理设置（OkHttp 默认行为）。
+- 国内直连 `workers.dev` 不稳定，最稳的办法是给 Worker 绑定自己的域名。
+
+## 常见问题
+
+| 现象 | 原因与处理 |
+| --- | --- |
+| “生成”能用，但提示 `连接失败：connection timed out` | v0.3.5 及以前 WebSocket 不走系统代理。升级到 v0.3.6+；或绑定自定义域名 |
+| `HTTP 404` / `room not found` | 服务器地址填错（多了路径），只填域名部分，如 `https://clipboardx-sync.xxx.workers.dev` |
+| 两台设备都“已连接”但收不到 | 匹配码不一致；或接收端关了“收到后自动写入剪贴板”（内容只进历史） |
+| 图片没同步 | 关闭了“同步图片”，或图片超过 10 MB |
+| 手机复制后电脑没收到 | Android 10+ 不能后台读剪贴板，见上文三种发送方式 |
+
 ## 中转 API
 
 | 方法 | 路径 | 说明 |
@@ -74,4 +93,4 @@ cd android
 | DELETE | `/api/rooms/{code}/items` | 清空该匹配码的记录 |
 | GET | `/api/rooms/{code}/ws?device=` | WebSocket，推送 `{"type":"item","item":{...}}`；发送 `ping` 收到 `pong` |
 
-匹配码规则：6–16 位 `A-Z` / `2-9`，大小写和空格、短横线不敏感。
+匹配码规则：6–16 位 `A-Z` / `2-9`，大小写和空格、短横线不敏感。完整说明见 [`sync-server/README.md`](../sync-server/README.md#api)。

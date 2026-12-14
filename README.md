@@ -46,6 +46,7 @@
 - **Floating Panel ↔ Liquid Frosted Capsule**: Automatically glides into a `38×58` edge-docked glass capsule on blur, pulses softly on every new copy, pops back on hover, and supports edge-snapping drag; press `Ctrl + \` for `180ms` dual (`680×420`) ↔ compact (`328×420`) morphing across Light and Night borderless themes.
 - **Smart Hybrid Hotkey & Direct Paste**: `Alt + V` (`Cmd + Shift + V` on macOS) taps to toggle and holds to peek; click or press `Enter` to paste straight into your previous window, or hit `Ctrl + 1~9` for instant top-9 paste.
 - **Sub-Millisecond Search & Smart Previews**: Combines FTS5 full-text, Chinese Pinyin, fuzzy, regex (`/pattern/`), and prefix filters (`type:image`, `app:chrome`); renders dedicated previews for code, JSON, JWT, colors (WCAG / OKLCH), cleaned URLs, and offline native OCR.
+- **Multi-Device Sync (opt-in)**: Sync text and images between desktop and Android through a free Cloudflare Workers relay you deploy yourself (`sync-server/`). No account, pair-code only, no payload encryption; honours the system proxy. See [docs/SYNC.md](docs/SYNC.md).
 - **Dual-DB Encryption & Account Vault**: Isolated `history.db` and `vault.db` secured with SQLCipher, OS keyring envelope keys, and `XChaCha20-Poly1305` blobs; supports `User → Tab → Pass → Enter` sequential auto-fill with automatic clipboard restoration, password-manager blacklisting, and 100% offline zero-telemetry operation.
 
 ---
@@ -85,8 +86,11 @@ Pre-built binaries are available on [GitHub Releases](https://github.com/GXSZone
 | `clipboardx-storage` | SQLCipher dual-DB persistence, `XChaCha20-Poly1305` CAS blobs, thumbnails, and OS keyring integration |
 | `clipboardx-platform` | Cross-platform clipboard watcher, privacy gate, dual-mode hotkey state machine, tray icon, and auto-fill |
 | `clipboardx-ocr` | Native OS OCR providers and isolated child-process OCR plugin manager |
+| `clipboardx-sync` | Opt-in multi-device sync client: HTTPS uploads, WebSocket push (system-proxy aware), HTTPS polling fallback |
 | `clipboardx-updater` | Optional Ed25519-signed and SHA-256-verified release updater |
 | `clipboardx-app` | GPUI desktop application assembling shell, history, vault, settings, and theme systems |
+| `android/` | Android companion app (Kotlin) for clipboard sync |
+| `sync-server/` | Cloudflare Worker + Durable Object relay for sync ([README](sync-server/README.md)) |
 
 ---
 
