@@ -3115,7 +3115,7 @@ impl SettingsView {
                                     .into_any_element(),
                             ]
                         } else {
-                            release_notes::release_note_elements(&note_blocks, &palette)
+                            release_notes::release_note_elements(&note_blocks, palette)
                         }),
                 )
                 // Action footer row
