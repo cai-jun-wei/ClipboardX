@@ -104,32 +104,29 @@ impl UpdateReleaseInfo {
         }
     }
 
-    /// Parses human-readable changelog bullet points from `notes`, stripping Markdown list markers
-    /// and bold asterisks while skipping headings and `Full Changelog:` trailers.
+    /// Parses the Markdown release notes into blocks (headings, nested list items, paragraphs…)
+    /// with inline styles. GitHub's `**Full Changelog**` footer becomes one link labelled
+    /// `full_changelog_label`, or is dropped when it is `None`.
+    pub fn note_blocks(&self, full_changelog_label: Option<&str>) -> Vec<crate::NoteBlock> {
+        crate::parse_release_notes(&self.notes, full_changelog_label)
+    }
+
+    /// Plain-text changelog entries (list items and paragraphs, Markdown markers removed),
+    /// skipping headings, rules, code blocks and the `Full Changelog` trailer. Not capped.
     pub fn note_items(&self) -> Vec<String> {
-        let mut items = Vec::new();
-        for raw in self.notes.lines() {
-            let line = raw.trim();
-            if line.is_empty()
-                || line.starts_with('#')
-                || line.starts_with("**Full Changelog**")
-                || line.starts_with("Full Changelog:")
-            {
-                continue;
-            }
-            let stripped = line
-                .strip_prefix("• ")
-                .or_else(|| line.strip_prefix("- "))
-                .or_else(|| line.strip_prefix("* "))
-                .or_else(|| line.strip_prefix("•"))
-                .unwrap_or(line)
-                .replace("**", "");
-            let cleaned = stripped.trim();
-            if !cleaned.is_empty() {
-                items.push(cleaned.to_owned());
-            }
-        }
-        items
+        self.note_blocks(None)
+            .iter()
+            .filter(|b| {
+                matches!(
+                    b,
+                    crate::NoteBlock::ListItem { .. }
+                        | crate::NoteBlock::Paragraph { .. }
+                        | crate::NoteBlock::Quote { .. }
+                )
+            })
+            .map(|b| b.plain_text().replace('\n', " ").trim().to_owned())
+            .filter(|t| !t.is_empty())
+            .collect()
     }
 
     /// Returns the first meaningful changelog line for compact single-line banner summaries.

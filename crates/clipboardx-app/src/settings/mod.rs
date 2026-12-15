@@ -28,6 +28,8 @@ use crate::theme::{
     ui_font_family, ui_weight_bold,
 };
 
+mod release_notes;
+
 const REPO_URL: &str = "https://github.com/cai-jun-wei/ClipboardX";
 const ISSUES_URL: &str = "https://github.com/cai-jun-wei/ClipboardX/issues";
 const NOTICES_URL: &str = "https://github.com/GXSZone/ClipboardX/blob/main/LICENSE-MIT";
@@ -3015,7 +3017,8 @@ impl SettingsView {
         let update_section: AnyElement = if let Some(info) = active_release_info.clone() {
             let published_date = info.published_date().to_owned();
             let release_url = info.release_url.clone();
-            let note_items = info.note_items();
+            let full_changelog_label = t!("settings.about.full_changelog").to_string();
+            let note_blocks = info.note_blocks(Some(full_changelog_label.as_str()));
             let rt_ignore = Rc::clone(&self.runtime);
             let rt_dl = Rc::clone(&self.runtime);
             let rt_apply = Rc::clone(&self.runtime);
@@ -3085,7 +3088,7 @@ impl SettingsView {
                     div()
                         .id("about-changelog-well")
                         .w_full()
-                        .max_h(px(146.0))
+                        .max_h(px(220.0))
                         .overflow_y_scroll()
                         .rounded(px(8.0))
                         .bg(palette.bg_code)
@@ -3102,7 +3105,7 @@ impl SettingsView {
                                 .text_color(palette.text_secondary)
                                 .child(t!("settings.about.whats_new").to_string()),
                         )
-                        .children(if note_items.is_empty() {
+                        .children(if note_blocks.is_empty() {
                             vec![
                                 div()
                                     .text_size(crate::theme::fs(10.0))
@@ -3112,65 +3115,7 @@ impl SettingsView {
                                     .into_any_element(),
                             ]
                         } else {
-                            note_items
-                                .into_iter()
-                                .map(|line| {
-                                    let split = line
-                                        .split_once('：')
-                                        .map(|(h, d)| (format!("{h}："), d.trim().to_owned()))
-                                        .or_else(|| {
-                                            line.split_once(": ").map(|(h, d)| {
-                                                (format!("{h}: "), d.trim().to_owned())
-                                            })
-                                        });
-                                    div()
-                                        .w_full()
-                                        .flex()
-                                        .items_start()
-                                        .gap(px(6.0))
-                                        .child(
-                                            div().pt(px(5.0)).flex_shrink_0().child(
-                                                div()
-                                                    .size(px(4.0))
-                                                    .rounded(px(999.0))
-                                                    .bg(palette.accent_green),
-                                            ),
-                                        )
-                                        .child(match split {
-                                            Some((head, body)) if !body.is_empty() => div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(1.0))
-                                                .child(
-                                                    div()
-                                                        .text_size(crate::theme::fs(10.0))
-                                                        .line_height(crate::theme::fs(14.0))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(palette.text_primary)
-                                                        .child(head),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(crate::theme::fs(10.0))
-                                                        .line_height(crate::theme::fs(14.5))
-                                                        .text_color(palette.text_secondary)
-                                                        .child(body),
-                                                )
-                                                .into_any_element(),
-                                            _ => div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_size(crate::theme::fs(10.0))
-                                                .line_height(crate::theme::fs(15.0))
-                                                .text_color(palette.text_secondary)
-                                                .child(line)
-                                                .into_any_element(),
-                                        })
-                                        .into_any_element()
-                                })
-                                .collect()
+                            release_notes::release_note_elements(&note_blocks, &palette)
                         }),
                 )
                 // Action footer row

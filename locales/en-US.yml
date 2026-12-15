@@ -375,6 +375,7 @@ settings:
     recheck_btn: "Recheck"
     whats_new: "What's New"
     no_notes_fallback: "Includes feature improvements and stability fixes."
+    full_changelog: "Full changelog"
     view_github_release: "View full release on GitHub"
     ignore_version: "Ignore Version"
     restart_later: "Later"

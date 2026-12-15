@@ -375,6 +375,7 @@ settings:
     recheck_btn: "重新检测"
     whats_new: "本次更新内容"
     no_notes_fallback: "包含功能体验优化与稳定性改进。"
+    full_changelog: "完整变更记录"
     view_github_release: "在 GitHub 查看完整 Release"
     ignore_version: "忽略此版本"
     restart_later: "稍后重启"

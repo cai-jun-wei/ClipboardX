@@ -191,35 +191,16 @@ impl GitHubUpdateClient {
     }
 }
 
+/// Keeps the release body as Markdown (line endings normalized, outer blank lines trimmed) so the
+/// update dialog can render headings, nested lists, inline styles and links. Nothing is dropped
+/// or capped here; `UpdateReleaseInfo::note_blocks` does the parsing.
 fn extract_notes_from_release_body(body: &str) -> Option<String> {
-    let mut lines = Vec::new();
-    for raw in body.lines() {
-        let trimmed = raw.trim();
-        if trimmed.is_empty()
-            || trimmed.starts_with('#')
-            || trimmed.starts_with("**Full Changelog**")
-            || trimmed.starts_with("Full Changelog:")
-        {
-            continue;
-        }
-        let cleaned = trimmed
-            .strip_prefix("- ")
-            .or_else(|| trimmed.strip_prefix("* "))
-            .or_else(|| trimmed.strip_prefix("• "))
-            .unwrap_or(trimmed)
-            .replace("**", "");
-        let cleaned = cleaned.trim();
-        if !cleaned.is_empty() {
-            lines.push(format!("• {cleaned}"));
-        }
-        if lines.len() >= 8 {
-            break;
-        }
-    }
-    if lines.is_empty() {
+    let normalized = body.replace("\r\n", "\n").replace('\r', "\n");
+    let trimmed = normalized.trim_matches('\n').trim_end();
+    if trimmed.trim().is_empty() {
         None
     } else {
-        Some(lines.join("\n"))
+        Some(trimmed.to_owned())
     }
 }
 
@@ -291,7 +272,14 @@ mod tests {
         let info = info.as_ref();
         assert_eq!(info.map(|i| i.version.as_str()), Some("0.3.4-custom.8"));
         assert_eq!(info.map(|i| i.sha256_hex.len()), Some(64));
-        assert_eq!(info.map(|i| i.notes.as_str()), Some("• 左右键切换标签"));
+        assert_eq!(
+            info.map(|i| i.notes.as_str()),
+            Some("### ✨ 新增\n- **左右键**切换标签")
+        );
+        assert_eq!(
+            info.map(|i| i.note_items()),
+            Some(vec!["左右键切换标签".to_owned()])
+        );
         assert!(info.is_some_and(|i| i.download_url.ends_with("portable.zip")));
     }
 
@@ -328,5 +316,22 @@ mod tests {
             extract_release_tag_from_url("https://github.com/cai-jun-wei/ClipboardX/releases"),
             None
         );
+    }
+
+    #[test]
+    fn real_v041_release_body_keeps_markdown_for_the_dialog() {
+        let body = include_str!("../../clipboardx-model/tests/fixtures/release-v0.4.1.md");
+        let mut rel = release("v0.4.1", false);
+        rel.body = body.replace('\n', "\r\n");
+        let client = GitHubUpdateClient::new("0.4.0").with_platform_key("windows-x86_64");
+        let info = client.release_to_info(rel);
+        let notes = info.as_ref().map(|i| i.notes.clone()).unwrap_or_default();
+        assert!(notes.starts_with("### 📱 安卓"));
+        assert!(!notes.contains('\r'));
+        let items = info.as_ref().map(|i| i.note_items()).unwrap_or_default();
+        // All eight bullets, no cap and no Markdown markers.
+        assert_eq!(items.len(), 8);
+        assert!(items.iter().all(|i| !i.contains("**") && !i.contains('`')));
+        assert_eq!(extract_notes_from_release_body(" \r\n\n "), None);
     }
 }
