@@ -446,10 +446,11 @@ fun RowContextMenu(s: ClipSummary, compact: Boolean, paired: Boolean, onDismiss:
             if (a == RowMenuAction.Delete) HorizontalDivider(Modifier.padding(vertical = 2.dp, horizontal = 8.dp), color = p.bgHover)
             val fg = if (a == RowMenuAction.Delete) p.red else p.textPrimary
             DropdownMenuItem(
-                text = { Text(tr(a.i18nKey), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = fg) },
+                text = { Text(tr(a.i18nKey), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = fg) },
                 leadingIcon = { MenuGlyph(a, fg) },
                 onClick = { onPick(a) },
-                modifier = Modifier.height(40.dp),
+                modifier = Modifier.height(38.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp),
             )
         }
     }

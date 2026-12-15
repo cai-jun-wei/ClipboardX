@@ -109,7 +109,7 @@ class ScreenshotTest {
             ClipPayload.Text("""{"code":200,"message":"","account":{"userId":299,"avatar":"","mobile":"15621456712","displayName":"山东瑞金科技股份有限公司","tags":["a","b"],"individual":2}}"""),
             "idea64", policy, t(5),
         )!!
-        h.toggleFavorite(text)
+        App.db.clips().setFavorite(text, true)
         h.setAlias(code, "Rust 示例")
         h.pin(url, FilterTab.All)
         Ids(json, code, text, image, url)

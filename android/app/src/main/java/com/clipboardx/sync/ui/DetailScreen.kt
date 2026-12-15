@@ -274,26 +274,27 @@ fun DetailContent(
                 CxIconButton(AppIcon.Back, onClick = back, tint = p.textSecondary, contentDescription = tr("settings.back"))
                 Spacer(Modifier.width(4.dp))
             }
-            CxDot(dot)
-            Spacer(Modifier.width(7.dp))
-            Text(
-                alias.ifEmpty { label },
-                fontSize = 15.sp,
-                fontWeight = if (alias.isNotEmpty()) FontWeight.Bold else FontWeight.Medium,
-                color = p.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            if (alias.isEmpty()) {
-                Spacer(Modifier.width(6.dp))
-                Text("· ${e.sourceAppName ?: "System"}", fontSize = 13.sp, color = p.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                CxDot(dot)
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    alias.ifEmpty { label },
+                    fontSize = 15.sp,
+                    fontWeight = if (alias.isNotEmpty()) FontWeight.Bold else FontWeight.Medium,
+                    color = p.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (alias.isEmpty()) {
+                    Spacer(Modifier.width(6.dp))
+                    Text("· ${e.sourceAppName ?: "System"}", fontSize = 13.sp, color = p.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                }
+                if (groupName != null) {
+                    Spacer(Modifier.width(6.dp))
+                    CxChip(groupName, onClick = cb.editGroup, bg = p.blueSoft, fg = p.blue)
+                }
             }
-            if (groupName != null) {
-                Spacer(Modifier.width(6.dp))
-                CxChip(groupName, onClick = cb.editGroup, bg = p.blueSoft, fg = p.blue)
-            }
-            Spacer(Modifier.weight(1f))
             CxIconButton(
                 vector = if (e.pinOrder != null) Icons.Filled.PushPin else Icons.Outlined.PushPin,
                 onClick = cb.togglePin,
@@ -422,7 +423,7 @@ private fun CodeMain(
     val rows = remember(prep, blocks, folded) { visibleFoldLines(prep.lines, blocks, folded) }
     val digits = prep.lines.size.toString().length
     Column(Modifier.fillMaxSize()) {
-        SelectionContainer(Modifier.weight(1f)) {
+        Box(Modifier.weight(1f).fillMaxWidth()) { SelectionContainer {
             LazyColumn(
                 Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)).background(p.bgCode).testTag("code-well"),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 9.dp),
@@ -462,7 +463,7 @@ private fun CodeMain(
                     }
                 }
             }
-        }
+        } }
         Spacer(Modifier.height(7.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             CxChip(
