@@ -11,18 +11,18 @@ use clipboardx_model::{
     AppConfig, CapsuleExpandTrigger, HotkeyEventKind, LayoutSpec, PlatformBridge, PopupPosition,
     SettingsTab, ThemeId, WindowBlurBehavior,
 };
-use clipboardx_platform::hotkey::TriggerOutcome;
+use clipboardx_platform::hotkey::{PanelPresence, TriggerOutcome};
 use clipboardx_platform::{
     HoverPopupPlacement, TrayAction, WindowResizeEdge, apply_own_window_visual_bounds,
     bring_own_window_to_front, clip_own_window_to_visual, configure_custom_shadow_window,
     configure_transient_popup_window, cursor_screen_pos, cursor_screen_y,
     foreground_caret_screen_rect, is_any_mouse_button_down, is_cursor_over_hover_preview,
-    is_cursor_over_own_window, is_left_mouse_button_down, monitor_work_area_at,
-    move_own_window_visual_to, own_window_monitor_work_area, own_window_visual_origin,
-    own_window_visual_rect, position_hover_preview_popup, predict_clamped_visual_origin,
-    remember_own_window_hwnd, reset_hover_preview_popup_hwnd, reset_transient_popup_hwnd,
-    resize_own_window_clamped, set_own_window_topmost, snap_capsule_after_drag,
-    take_user_resized_visual_size, trim_process_working_set,
+    is_cursor_over_own_window, is_left_mouse_button_down, is_own_window_visible,
+    monitor_work_area_at, move_own_window_visual_to, own_window_monitor_work_area,
+    own_window_visual_origin, own_window_visual_rect, position_hover_preview_popup,
+    predict_clamped_visual_origin, remember_own_window_hwnd, reset_hover_preview_popup_hwnd,
+    reset_transient_popup_hwnd, resize_own_window_clamped, set_own_window_topmost,
+    snap_capsule_after_drag, take_user_resized_visual_size, trim_process_working_set,
 };
 #[cfg(target_os = "windows")]
 use clipboardx_platform::{
@@ -612,7 +612,12 @@ pub struct AppWorkspaceView {
     window_geom_task: Option<Task<()>>,
     pending_stage_transition: bool,
     locked_shell_rect: Option<(f32, f32, f32, f32)>,
+    /// A collapse reached the capsule size but its deferred commit (stage, HWND size, clip
+    /// region) has not run yet: the window shows the capsule while `stage` still says full.
+    capsule_lock_pending: bool,
     frame_scheduled: bool,
+    frame_scheduled_at: Option<Instant>,
+    frame_request_gen: u64,
 
     shell_morph: Option<ShellMorphAnim>,
     capsule_hover_pop_start: Option<Instant>,
@@ -680,7 +685,10 @@ impl AppWorkspaceView {
             window_geom_task: None,
             pending_stage_transition: false,
             locked_shell_rect: None,
+            capsule_lock_pending: false,
             frame_scheduled: false,
+            frame_scheduled_at: None,
+            frame_request_gen: 0,
             shell_morph: None,
             capsule_hover_pop_start: None,
             capsule_settle_bounce_start: None,
@@ -708,12 +716,18 @@ impl AppWorkspaceView {
     /// mini-capsule, not collapsing into it, and not a transient hover peek from the capsule.
     /// The hotkey toggle reconciles against this instead of trusting its own flag.
     pub fn is_summoned_full_panel(&self) -> bool {
-        if self.hover_expanded_panel {
-            return false;
-        }
-        let closing = self.shell_morph.is_some_and(|m| m.is_closing_to_idle());
-        let expanding = self.pending_stage_transition;
-        (self.stage == FloatingStage::FullPanel || expanding) && !closing
+        summoned_full_panel(
+            self.stage == FloatingStage::FullPanel,
+            self.pending_stage_transition,
+            self.shell_morph.is_some_and(|m| m.is_closing_to_idle()),
+            self.hover_expanded_panel,
+            self.capsule_lock_pending,
+        )
+    }
+
+    /// `true` when the window rests as (or is committing to) the mini-capsule.
+    pub fn is_capsule_standby(&self) -> bool {
+        self.stage != FloatingStage::FullPanel || self.capsule_lock_pending
     }
 
     pub fn is_morphing_or_locked(&self) -> bool {
@@ -815,14 +829,32 @@ impl AppWorkspaceView {
     /// callbacks, or `Render::render`): `on_next_frame` schedules and wakes the platform frame
     /// source directly without touching `current_view()`.
     fn schedule_animation_frame(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
-        if self.frame_scheduled || !self.has_active_animations() {
+        if !self.has_active_animations() {
+            return;
+        }
+        // A frame callback the platform dropped (e.g. a frame request that arrived while the
+        // window was being updated) must not freeze every later animation, so a request older
+        // than a few frames is re-issued.
+        let request_alive = self
+            .frame_scheduled_at
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(FRAME_REQUEST_STALE_MS));
+        if self.frame_scheduled && request_alive {
             return;
         }
         self.frame_scheduled = true;
+        self.frame_scheduled_at = Some(Instant::now());
+        self.frame_request_gen = self.frame_request_gen.wrapping_add(1);
+        let generation = self.frame_request_gen;
         let weak = cx.weak_entity();
         window.on_next_frame(move |window, cx| {
             let _ = weak.update(cx, |ws, cx| {
+                // Only the latest request steps the animations, so a re-issued request never
+                // doubles up with a late original.
+                if ws.frame_request_gen != generation {
+                    return;
+                }
                 ws.frame_scheduled = false;
+                ws.frame_scheduled_at = None;
                 ws.step_animations(window, cx);
             });
         });
@@ -872,6 +904,7 @@ impl AppWorkspaceView {
                         self.is_focused = false;
                         self.locked_shell_rect =
                             Some((morph.to_x, morph.to_y, morph.to_w, morph.to_h));
+                        self.capsule_lock_pending = true;
                         self.capsule_hover_pop_start = None;
                         let scale = window.scale_factor();
                         let win_handle = window.window_handle();
@@ -885,6 +918,7 @@ impl AppWorkspaceView {
                                     }
                                     ws.stage = FloatingStage::MiniCapsuleIdle;
                                     ws.locked_shell_rect = None;
+                                    ws.capsule_lock_pending = false;
                                     ws.capsule_settle_bounce_start = Some(Instant::now());
                                 });
                             });
@@ -1487,7 +1521,13 @@ impl AppWorkspaceView {
     /// converging to the exact physical capsule coordinates without any end-of-animation jump.
     pub fn enter_mini_capsule_idle(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let (dual_w, slim_w, _) = self.panel_dims();
-        if self.stage == FloatingStage::MiniCapsuleIdle {
+        if self.is_capsule_standby() {
+            if self.pending_stage_transition {
+                // A hide that lands before a queued capsule expand ran: drop the expand instead
+                // of letting it reopen the panel (and read as "visible") after the hide.
+                self.pending_stage_transition = false;
+                self.window_geom_task = None;
+            }
             return;
         }
         if self.shell_morph.is_some_and(|m| m.is_closing_to_idle()) {
@@ -1654,6 +1694,15 @@ impl AppWorkspaceView {
             return;
         }
 
+        if allow_expand && self.capsule_lock_pending {
+            // The collapse finished but its capsule commit has not run: commit the stage now so
+            // this expand runs (and replaces that commit) instead of the press being lost on a
+            // window that already looks like the capsule.
+            self.capsule_lock_pending = false;
+            self.locked_shell_rect = None;
+            self.stage = FloatingStage::MiniCapsuleIdle;
+        }
+
         let was_standby = self.stage != FloatingStage::FullPanel;
         if !was_standby || !allow_expand || self.pending_stage_transition {
             cx.notify();
@@ -1711,6 +1760,8 @@ impl AppWorkspaceView {
             (None, 0.0, 0.0)
         };
 
+        let keep_topmost = self.window_pinned
+            || self.runtime.snapshot_config().blur_behavior != WindowBlurBehavior::AutoHide;
         self.window_geom_task = Some(cx.spawn(async move |this, cx| {
             // Step 1: Pre-commit FullPanel stage and exact `(from_x, from_y)` morph into memory
             // before calling `SetWindowPos`, so the synchronous Win32 `WM_SIZE` repaint renders
@@ -1779,6 +1830,13 @@ impl AppWorkspaceView {
                 });
                 window.refresh();
             });
+            if !from_hover {
+                // GPUI's activation is refused under the foreground lock (e.g. the hotkey's Alt
+                // keyup already went to the app auto-paste handed focus to), which left the
+                // expanded panel without keyboard focus; retry with the AttachThreadInput
+                // fallback.
+                bring_own_window_to_front(keep_topmost);
+            }
         }));
     }
 
@@ -2889,7 +2947,7 @@ impl ShellController {
             let res = handle.update(cx, |_, window, cx| {
                 view.update(cx, |ws, cx| {
                     is_pinned = ws.is_window_pinned();
-                    was_capsule_standby = ws.stage != FloatingStage::FullPanel;
+                    was_capsule_standby = ws.is_capsule_standby();
                     ws.pending_pointer_anchor = if was_capsule_standby {
                         pointer_anchor
                     } else {
@@ -3132,15 +3190,40 @@ impl ShellController {
         if is_pinned {
             return;
         }
-        let cfg = self.runtime.snapshot_config();
-        if cfg.blur_behavior == WindowBlurBehavior::AutoHide {
+        self.dismiss_panel(AFTER_PASTE_EXPAND_SUPPRESS_MS, cx);
+    }
+
+    /// The one way the panel is put away on purpose (paste, hotkey toggle-off, hold release,
+    /// tray): removes the window under `AutoHide`, otherwise collapses it to the capsule. Both
+    /// end in `hide_panel` / `enter_standby_for_config`, which reset the focus bookkeeping and
+    /// the hotkey state machine, so the next press always starts from "closed".
+    fn dismiss_panel(&mut self, suppress_expand_ms: u64, cx: &mut App) {
+        self.close_hover_preview(cx);
+        if self.runtime.snapshot_config().blur_behavior == WindowBlurBehavior::AutoHide {
             self.hide_panel(cx);
             return;
         }
-        self.suppress_focus_expand_until = Some(Instant::now() + Duration::from_millis(420));
         self.last_window_focused = false;
         self.blur_started_at = None;
+        self.suppress_focus_expand_until =
+            Some(Instant::now() + Duration::from_millis(suppress_expand_ms));
         self.enter_standby_for_config(cx);
+    }
+
+    /// What the shell really shows right now, for the hotkey toggle decision.
+    fn panel_presence(&self, cx: &App) -> PanelPresence {
+        let Some((_, view)) = &self.active_window else {
+            return PanelPresence::default();
+        };
+        #[cfg(target_os = "windows")]
+        let foreground = is_own_process_foreground();
+        #[cfg(not(target_os = "windows"))]
+        let foreground = self.last_window_focused;
+        PanelPresence {
+            full_panel: view.read(cx).is_summoned_full_panel(),
+            os_visible: is_own_window_visible(),
+            engaged: foreground || self.awaiting_initial_focus,
+        }
     }
 
     fn handle_tray_action(&mut self, action: TrayAction, cx: &mut App) {
@@ -3153,16 +3236,7 @@ impl ShellController {
                             view.read(cx).stage == FloatingStage::FullPanel
                         });
                 if is_full_visible_and_active {
-                    let blur_mode = self.runtime.snapshot_config().blur_behavior;
-                    if blur_mode == WindowBlurBehavior::AutoHide {
-                        self.hide_panel(cx);
-                    } else {
-                        self.last_window_focused = false;
-                        self.blur_started_at = None;
-                        self.suppress_focus_expand_until =
-                            Some(Instant::now() + Duration::from_millis(360));
-                        self.enter_standby_for_config(cx);
-                    }
+                    self.dismiss_panel(TOGGLE_EXPAND_SUPPRESS_MS, cx);
                 } else {
                     self.show_panel(cx);
                 }
@@ -3417,14 +3491,8 @@ impl ShellController {
                         if let Some(target) = prev_token {
                             let _ = self.runtime.platform.restore_foreground_window(target);
                         }
-                        self.last_window_focused = false;
-                        self.blur_started_at = None;
-                        self.suppress_focus_expand_until =
-                            Some(Instant::now() + Duration::from_millis(520));
-                        self.enter_standby_for_config(cx);
-                    } else {
-                        self.hide_panel(cx);
                     }
+                    self.dismiss_panel(ESC_EXPAND_SUPPRESS_MS, cx);
                 }
                 ShellAction::Panel(PanelRequest::AfterPaste) => self.handle_after_paste(cx),
                 ShellAction::Panel(PanelRequest::OpenSettings) => self.show_settings_inline(cx),
@@ -3474,27 +3542,14 @@ impl ShellController {
         self.poll_focus_and_docking(cx);
 
         let cfg = self.runtime.snapshot_config();
-        let panel_visible = self
-            .active_window
-            .as_ref()
-            .is_some_and(|(_, view)| view.read(cx).is_summoned_full_panel());
-        let (hk_event, toggle_outcome) = self.runtime.handle_hotkey_tick(panel_visible);
+        let presence = self.panel_presence(cx);
+        let (hk_event, toggle_outcome) = self.runtime.handle_hotkey_tick(presence);
 
         if let Some(ev) = hk_event {
             match ev {
                 HotkeyEventKind::TogglePanelPressed => match toggle_outcome {
                     TriggerOutcome::Show => self.show_panel(cx),
-                    TriggerOutcome::Hide => {
-                        if cfg.blur_behavior == WindowBlurBehavior::AutoHide {
-                            self.hide_panel(cx);
-                        } else {
-                            self.last_window_focused = false;
-                            self.blur_started_at = None;
-                            self.suppress_focus_expand_until =
-                                Some(Instant::now() + Duration::from_millis(360));
-                            self.enter_standby_for_config(cx);
-                        }
-                    }
+                    TriggerOutcome::Hide => self.dismiss_panel(TOGGLE_EXPAND_SUPPRESS_MS, cx),
                     TriggerOutcome::None => {}
                 },
                 HotkeyEventKind::ToggleCompactPressed => {
@@ -3538,15 +3593,7 @@ impl ShellController {
                 })
                 .unwrap_or(TriggerOutcome::None);
             if outcome == TriggerOutcome::Hide {
-                if cfg.blur_behavior == WindowBlurBehavior::AutoHide {
-                    self.hide_panel(cx);
-                } else {
-                    self.last_window_focused = false;
-                    self.blur_started_at = None;
-                    self.suppress_focus_expand_until =
-                        Some(Instant::now() + Duration::from_millis(360));
-                    self.enter_standby_for_config(cx);
-                }
+                self.dismiss_panel(TOGGLE_EXPAND_SUPPRESS_MS, cx);
             }
         }
 
@@ -3708,11 +3755,57 @@ fn compute_logical_popup_bounds(
     )
 }
 
+/// How long a focus regain is kept from re-expanding the panel after a hotkey or tray hide.
+const TOGGLE_EXPAND_SUPPRESS_MS: u64 = 360;
+/// Same, after a paste: the target app takes the foreground back while the panel collapses.
+const AFTER_PASTE_EXPAND_SUPPRESS_MS: u64 = 420;
+/// Same, after Esc hands the foreground back to the previous app.
+const ESC_EXPAND_SUPPRESS_MS: u64 = 520;
+/// An animation frame request older than this is treated as dropped and issued again.
+const FRAME_REQUEST_STALE_MS: u64 = 250;
+
+/// `true` while the view is a summoned full panel on screen (or about to be): not the
+/// mini-capsule, not collapsing into it or committing to it, and not a hover peek.
+const fn summoned_full_panel(
+    stage_full: bool,
+    expanding: bool,
+    closing: bool,
+    hover_peek: bool,
+    capsule_lock_pending: bool,
+) -> bool {
+    if hover_peek || closing || capsule_lock_pending {
+        return false;
+    }
+    stage_full || expanding
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const WORK: (i32, i32, i32, i32) = (0, 0, 1920, 1040);
+
+    #[test]
+    fn summoned_full_panel_excludes_every_capsule_and_peek_state() {
+        // (stage_full, expanding, closing, hover_peek, capsule_lock_pending) -> summoned
+        let cases = [
+            // Open full panel, and a capsule expand in flight.
+            ((true, false, false, false, false), true),
+            ((false, true, false, false, false), true),
+            // Resting capsule, collapsing into it, collapsed but not committed, hover peek.
+            ((false, false, false, false, false), false),
+            ((true, false, true, false, false), false),
+            ((true, false, false, false, true), false),
+            ((true, false, false, true, false), false),
+        ];
+        for ((full, expanding, closing, peek, lock), want) in cases {
+            assert_eq!(
+                summoned_full_panel(full, expanding, closing, peek, lock),
+                want,
+                "{full} {expanding} {closing} {peek} {lock}"
+            );
+        }
+    }
 
     #[test]
     fn pointer_panel_opens_below_and_left_aligned_with_anchor() {

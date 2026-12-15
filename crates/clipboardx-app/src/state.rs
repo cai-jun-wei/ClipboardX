@@ -21,7 +21,7 @@ use clipboardx_ocr::{
     InstalledOcrPlugin, OcrPluginManager, native_provider, resolve_active_provider,
 };
 use clipboardx_platform::clipboard::{ClipboardWatcherHandle, write_clipboard_payload};
-use clipboardx_platform::hotkey::TriggerOutcome;
+use clipboardx_platform::hotkey::{PanelPresence, TriggerOutcome};
 use clipboardx_platform::{
     AutofillAction, CaptureGate, DesktopPlatformBridge, DesktopSessionDiagnostics, HotkeyService,
     HotkeyTriggerStateMachine, SelfWriteSuppressor, TrayAction, TrayService,
@@ -848,12 +848,12 @@ impl AppRuntime {
 
     /// Consumes and translates global hotkey state transitions cleanly.
     ///
-    /// `panel_visible` is what the shell actually shows right now (a summoned full panel, not
-    /// the capsule or a hover peek); the toggle reconciles with it so a stale flag can't turn
-    /// the first press into a no-op.
+    /// `presence` is what the shell really shows right now; the toggle decides from it alone,
+    /// so no hide path (paste, Esc, blur, capsule collapse) can leave a stale flag that turns
+    /// the next press into a no-op.
     pub fn handle_hotkey_tick(
         &self,
-        panel_visible: bool,
+        presence: PanelPresence,
     ) -> (Option<HotkeyEventKind>, TriggerOutcome) {
         let cfg = self.snapshot_config();
         self.retry_missing_hotkeys(&cfg);
@@ -869,7 +869,7 @@ impl AppRuntime {
                 .map(|mut sm| {
                     sm.on_hotkey_pressed_observed(
                         cfg.hotkey_trigger_mode,
-                        panel_visible,
+                        presence,
                         std::time::Instant::now(),
                     )
                 })

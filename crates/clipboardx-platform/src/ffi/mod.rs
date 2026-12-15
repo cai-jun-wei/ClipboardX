@@ -159,6 +159,19 @@ pub fn is_own_process_foreground() -> bool {
     }
 }
 
+/// Returns `false` only when the OS positively reports the main floating window as hidden or
+/// minimized; `true` when it is drawn or when there is no window handle to ask about.
+pub fn is_own_window_visible() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows_impl::is_own_window_visible()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        true
+    }
+}
+
 /// Returns `Some(true/false)` indicating whether the OS cursor currently lies inside our
 /// floating window bounds (works reliably even when the window is unfocused), or `None`
 /// when OS cursor queries are restricted (e.g. UIPI) or on platforms using toolkit hover events.
@@ -1181,6 +1194,14 @@ mod windows_impl {
             }
             is_own
         }
+    }
+
+    pub fn is_own_window_visible() -> bool {
+        let Some(hwnd) = resolve_own_hwnd() else {
+            return true;
+        };
+        // SAFETY: `hwnd` was validated by `IsWindow`; both calls are read-only Win32 queries.
+        unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
     }
 
     fn resolve_own_hwnd() -> Option<HWND> {

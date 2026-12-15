@@ -41,7 +41,13 @@ impl DesktopPlatformBridge {
             .lock()
             .map_err(|_| PlatformError::InputSimulation("enigo mutex poisoned".to_owned()))?;
         if guard.is_none() {
-            let instance = Enigo::new(&Settings::default()).map_err(|err| {
+            // Tag our synthetic input so the `Win+*` keyboard hook passes it straight through
+            // and an auto-paste `Ctrl+V` can never be read as a hotkey press or release.
+            let settings = Settings {
+                windows_dw_extra_info: Some(crate::hotkey::SELF_INJECTED_EXTRA_INFO),
+                ..Settings::default()
+            };
+            let instance = Enigo::new(&settings).map_err(|err| {
                 PlatformError::InputSimulation(format!("init enigo failed: {err}"))
             })?;
             *guard = Some(instance);

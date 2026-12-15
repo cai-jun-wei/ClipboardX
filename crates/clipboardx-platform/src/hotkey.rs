@@ -131,6 +131,9 @@ pub(crate) struct RawKeyInput {
     pub vk: u32,
     pub is_key_down: bool,
     pub is_injected_self: bool,
+    /// The key was already down before this event (auto-repeat). A low-level hook sees this
+    /// through the async key state, which is only updated after the hook returns.
+    pub key_was_down: bool,
     pub physical_mods: HotkeyModifiers,
 }
 
@@ -203,13 +206,20 @@ impl HookDecisionEngine {
             return HookDecision::PASS;
         };
 
-        if self.swallowed_vks.contains(&input.vk) {
-            // Suppress OS auto-repeat while the user holds the shortcut key down.
-            return HookDecision {
-                suppress: true,
-                send_win_mask: false,
-                emit: None,
-            };
+        if let Some(pos) = self.swallowed_vks.iter().position(|&vk| vk == input.vk) {
+            if input.key_was_down {
+                // Suppress OS auto-repeat while the user holds the shortcut key down.
+                return HookDecision {
+                    suppress: true,
+                    send_win_mask: false,
+                    emit: None,
+                };
+            }
+            // The key was physically up, so the keyup that should have cleared this entry never
+            // reached the hook (hook timeout while the UI was busy, or a session switch). Treat
+            // it as a fresh press instead of swallowing it as a repeat: otherwise the first press
+            // after that silently does nothing and only the second one opens the panel.
+            self.swallowed_vks.swap_remove(pos);
         }
 
         self.swallowed_vks.push(input.vk);
@@ -585,6 +595,37 @@ const fn can_fallback_to_windows_hook(parsed: &ParsedHotkey) -> bool {
     parsed.modifiers.win && !is_reserved_system_key(parsed.modifiers, parsed.vk)
 }
 
+/// `KEYBDINPUT::dwExtraInfo` tag on every keystroke this process injects (the Start-menu mask
+/// and the synthetic `Ctrl+V` of auto-paste), so the low-level keyboard hook never mistakes our
+/// own input for the user's.
+pub(crate) const SELF_INJECTED_EXTRA_INFO: usize = 0x4342_584D;
+
+/// What the shell really shows when a toggle press arrives; the single input of the toggle
+/// decision.
+///
+/// The press hides the panel only when it is a summoned full panel the OS is drawing *and* the
+/// user is on it: this process owns the foreground window, or the panel was just shown and is
+/// still waiting for focus. Anything else (the window gone, the mini-capsule, a hover peek, or a
+/// panel left behind while the user works in another app, such as right after auto-paste handed
+/// focus back to the target) counts as closed, so the press shows the panel.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PanelPresence {
+    /// The workspace view is a summoned full panel: not the capsule, not collapsing into it,
+    /// and not a hover peek.
+    pub full_panel: bool,
+    /// The OS reports the panel window as visible.
+    pub os_visible: bool,
+    /// The panel holds the foreground, or was just shown and is still waiting for focus.
+    pub engaged: bool,
+}
+
+impl PanelPresence {
+    /// `true` when a toggle press should hide the panel rather than show it.
+    pub const fn is_open(self) -> bool {
+        self.full_panel && self.os_visible && self.engaged
+    }
+}
+
 /// Pure state machine driving `Toggle`, `HoldToPeek`, and `SmartHybrid` window visibility.
 #[derive(Debug, Clone)]
 pub struct HotkeyTriggerStateMachine {
@@ -651,14 +692,18 @@ impl HotkeyTriggerStateMachine {
         }
     }
 
-    /// Handles a toggle press after reconciling with the shell's real panel visibility.
+    /// Handles a toggle press after reconciling with what the shell really shows.
+    ///
+    /// The cached flag never decides on its own: every hide path (paste, Esc, blur, capsule
+    /// collapse) ends with the panel reported closed here, whether or not it reached
+    /// `mark_hidden`.
     pub fn on_hotkey_pressed_observed(
         &mut self,
         mode: HotkeyTriggerMode,
-        panel_visible: bool,
+        presence: PanelPresence,
         now: Instant,
     ) -> TriggerOutcome {
-        self.sync_visibility(panel_visible);
+        self.sync_visibility(presence.is_open());
         self.on_hotkey_pressed(mode, now)
     }
 
@@ -1086,6 +1131,7 @@ mod tests {
             vk: 0x45,
             is_key_down: true,
             is_injected_self: false,
+            key_was_down: false,
             physical_mods: WIN_ONLY,
         });
         assert_eq!(
@@ -1102,6 +1148,7 @@ mod tests {
             vk: 0x45,
             is_key_down: true,
             is_injected_self: false,
+            key_was_down: true,
             physical_mods: WIN_ONLY,
         });
         assert_eq!(
@@ -1118,6 +1165,7 @@ mod tests {
             vk: 0xE8,
             is_key_down: false,
             is_injected_self: true,
+            key_was_down: false,
             physical_mods: WIN_ONLY,
         });
         assert_eq!(d_mask, HookDecision::PASS);
@@ -1127,6 +1175,7 @@ mod tests {
             vk: 0x45,
             is_key_down: false,
             is_injected_self: false,
+            key_was_down: false,
             physical_mods: WIN_ONLY,
         });
         assert_eq!(
@@ -1143,6 +1192,7 @@ mod tests {
             vk: 0x52, // R
             is_key_down: true,
             is_injected_self: false,
+            key_was_down: false,
             physical_mods: WIN_ONLY,
         });
         assert_eq!(d_other, HookDecision::PASS);
@@ -1152,6 +1202,7 @@ mod tests {
             vk: 0x45,
             is_key_down: true,
             is_injected_self: false,
+            key_was_down: false,
             physical_mods: NO_MODS,
         });
         assert_eq!(d_bare, HookDecision::PASS);
@@ -1161,6 +1212,7 @@ mod tests {
             vk: VK_L,
             is_key_down: true,
             is_injected_self: false,
+            key_was_down: false,
             physical_mods: WIN_ONLY,
         });
         assert_eq!(d_lock, HookDecision::PASS);
@@ -1176,6 +1228,7 @@ mod tests {
                 vk: VK_LWIN,
                 is_key_down: true,
                 is_injected_self: false,
+                key_was_down: false,
                 physical_mods: WIN_ONLY,
             }),
             CaptureDecision::PASS
@@ -1186,6 +1239,7 @@ mod tests {
             vk: 0x45,
             is_key_down: true,
             is_injected_self: false,
+            key_was_down: false,
             physical_mods: WIN_ONLY,
         });
         let expected_spec = if cfg!(target_os = "macos") {
@@ -1208,6 +1262,7 @@ mod tests {
                 vk: 0x45,
                 is_key_down: false,
                 is_injected_self: false,
+                key_was_down: false,
                 physical_mods: WIN_ONLY,
             }),
             CaptureDecision {
@@ -1222,6 +1277,7 @@ mod tests {
             vk: VK_L,
             is_key_down: true,
             is_injected_self: false,
+            key_was_down: false,
             physical_mods: WIN_ONLY,
         });
         assert!(!lock.suppress);
@@ -1235,6 +1291,7 @@ mod tests {
             vk: 0x56, // V
             is_key_down: true,
             is_injected_self: false,
+            key_was_down: false,
             physical_mods: NO_MODS,
         });
         assert_eq!(
@@ -1251,6 +1308,7 @@ mod tests {
             vk: VK_ESCAPE,
             is_key_down: true,
             is_injected_self: false,
+            key_was_down: false,
             physical_mods: NO_MODS,
         });
         assert_eq!(
@@ -1327,6 +1385,20 @@ mod tests {
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
     }
+
+    /// No panel window, or one the OS is not drawing.
+    const CLOSED: PanelPresence = PanelPresence {
+        full_panel: false,
+        os_visible: false,
+        engaged: false,
+    };
+
+    /// A summoned full panel on screen that the user is on.
+    const OPEN: PanelPresence = PanelPresence {
+        full_panel: true,
+        os_visible: true,
+        engaged: true,
+    };
 
     #[test]
     fn quick_tap_survives_slow_panel_show() {
@@ -1441,7 +1513,7 @@ mod tests {
 
         // Fixed behaviour: reconciling with the real (collapsed) state shows on the first press.
         assert_eq!(
-            sm.on_hotkey_pressed_observed(HYBRID, false, t0 + ms(5000)),
+            sm.on_hotkey_pressed_observed(HYBRID, CLOSED, t0 + ms(5000)),
             TriggerOutcome::Show
         );
         assert!(sm.is_visible());
@@ -1459,7 +1531,7 @@ mod tests {
             sm.mark_shown(); // opened by tray / capsule click / startup
             // ...then hidden by focus loss without the flag being cleared.
             assert_eq!(
-                sm.on_hotkey_pressed_observed(mode, false, Instant::now()),
+                sm.on_hotkey_pressed_observed(mode, CLOSED, Instant::now()),
                 TriggerOutcome::Show,
                 "{mode:?}"
             );
@@ -1473,7 +1545,7 @@ mod tests {
         let mut sm = HotkeyTriggerStateMachine::new();
         assert!(!sm.is_visible());
         assert_eq!(
-            sm.on_hotkey_pressed_observed(HYBRID, true, Instant::now()),
+            sm.on_hotkey_pressed_observed(HYBRID, OPEN, Instant::now()),
             TriggerOutcome::Hide
         );
         assert!(!sm.is_visible());
@@ -1501,16 +1573,16 @@ mod tests {
         let mut sm = HotkeyTriggerStateMachine::new();
         let t0 = Instant::now();
         assert_eq!(
-            sm.on_hotkey_pressed_observed(HYBRID, false, t0),
+            sm.on_hotkey_pressed_observed(HYBRID, CLOSED, t0),
             TriggerOutcome::Show
         );
         sm.on_modifier_tick(HYBRID, false, THRESHOLD_MS, t0 + ms(60));
         assert_eq!(
-            sm.on_hotkey_pressed_observed(HYBRID, true, t0 + ms(200)),
+            sm.on_hotkey_pressed_observed(HYBRID, OPEN, t0 + ms(200)),
             TriggerOutcome::Hide
         );
         assert_eq!(
-            sm.on_hotkey_pressed_observed(HYBRID, false, t0 + ms(400)),
+            sm.on_hotkey_pressed_observed(HYBRID, CLOSED, t0 + ms(400)),
             TriggerOutcome::Show
         );
     }
@@ -1542,5 +1614,268 @@ mod tests {
             TriggerOutcome::Hide
         );
         assert!(!sm.is_visible());
+    }
+    /// Where each hide path leaves the panel, as the shell reports it at the next press.
+    fn presence_after_hide_paths() -> Vec<(&'static str, PanelPresence)> {
+        // AutoHide: every path removes the window.
+        let gone = PanelPresence::default();
+        // DockRightCapsule: the view rests as the capsule and the foreground is elsewhere.
+        let capsule = PanelPresence {
+            full_panel: false,
+            os_visible: true,
+            engaged: false,
+        };
+        // The view still reads as a full panel (collapse finished but the capsule stage not
+        // committed yet, or a pinned panel) while auto-paste handed the foreground to the
+        // target app.
+        let left_behind = PanelPresence {
+            full_panel: true,
+            os_visible: true,
+            engaged: false,
+        };
+        // The window exists but the OS is not drawing it.
+        let os_hidden = PanelPresence {
+            full_panel: true,
+            os_visible: false,
+            engaged: true,
+        };
+        vec![
+            ("click paste, auto-hide", gone),
+            ("click paste, capsule", capsule),
+            ("enter paste, capsule", capsule),
+            ("ctrl+number paste, capsule", capsule),
+            ("direct-paste button, capsule", capsule),
+            ("context-menu paste, capsule", capsule),
+            ("vault autofill, capsule", capsule),
+            ("esc, capsule", capsule),
+            ("esc, auto-hide", gone),
+            ("blur, capsule", capsule),
+            ("blur, auto-hide", gone),
+            ("hover collapse", capsule),
+            ("paste with stale full-panel view", left_behind),
+            ("paste with hidden window", os_hidden),
+        ]
+    }
+
+    #[test]
+    fn paste_hide_then_hotkey_shows_on_first_press_for_every_hide_path() {
+        for mode in [
+            HotkeyTriggerMode::Toggle,
+            HotkeyTriggerMode::HoldToPeek,
+            HotkeyTriggerMode::SmartHybrid,
+        ] {
+            for (path, after_hide) in presence_after_hide_paths() {
+                // Whether or not the hide path reached `mark_hidden`.
+                for marked_hidden in [true, false] {
+                    let mut sm = HotkeyTriggerStateMachine::new();
+                    let t0 = Instant::now();
+                    // 1. The hotkey opens the panel (quick tap).
+                    assert_eq!(
+                        sm.on_hotkey_pressed_observed(mode, CLOSED, t0),
+                        TriggerOutcome::Show,
+                        "{mode:?} {path}: open"
+                    );
+                    sm.on_modifier_tick(mode, true, THRESHOLD_MS, t0 + ms(40));
+                    sm.on_modifier_tick(mode, false, THRESHOLD_MS, t0 + ms(90));
+                    // 2. An item is picked: the panel hides and the paste goes out.
+                    if marked_hidden {
+                        sm.mark_hidden();
+                    }
+                    // 3. The very next press opens the panel again.
+                    let t1 = t0 + ms(3000);
+                    assert_eq!(
+                        sm.on_hotkey_pressed_observed(mode, after_hide, t1),
+                        TriggerOutcome::Show,
+                        "{mode:?} {path} (mark_hidden: {marked_hidden}): first press after hide"
+                    );
+                    assert!(sm.is_visible(), "{mode:?} {path}");
+                    // ...and a tap on the open panel still closes it.
+                    sm.on_modifier_tick(mode, false, THRESHOLD_MS, t1 + ms(60));
+                    if mode != HotkeyTriggerMode::HoldToPeek {
+                        assert_eq!(
+                            sm.on_hotkey_pressed_observed(mode, OPEN, t1 + ms(500)),
+                            TriggerOutcome::Hide,
+                            "{mode:?} {path}: toggle off"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_paste_cycles_never_need_a_second_press() {
+        let mut sm = HotkeyTriggerStateMachine::new();
+        let left_behind = PanelPresence {
+            full_panel: true,
+            os_visible: true,
+            engaged: false,
+        };
+        let mut t = Instant::now();
+        for cycle in 0..5 {
+            assert_eq!(
+                sm.on_hotkey_pressed_observed(HYBRID, CLOSED, t),
+                TriggerOutcome::Show,
+                "cycle {cycle}: open from closed"
+            );
+            sm.on_modifier_tick(HYBRID, false, THRESHOLD_MS, t + ms(50));
+            // Paste hides without telling the state machine, leaving the view behind.
+            t += ms(1500);
+            assert_eq!(
+                sm.on_hotkey_pressed_observed(HYBRID, left_behind, t),
+                TriggerOutcome::Show,
+                "cycle {cycle}: open after paste"
+            );
+            sm.on_modifier_tick(HYBRID, false, THRESHOLD_MS, t + ms(50));
+            sm.mark_hidden();
+            t += ms(1500);
+        }
+    }
+
+    #[test]
+    fn toggle_hides_only_a_panel_the_user_is_on() {
+        let awaiting_focus = PanelPresence {
+            full_panel: true,
+            os_visible: true,
+            engaged: true,
+        };
+        for open in [OPEN, awaiting_focus] {
+            assert!(open.is_open(), "{open:?}");
+        }
+        for closed in [CLOSED, PanelPresence::default()] {
+            assert!(!closed.is_open(), "{closed:?}");
+        }
+        for (presence, open) in [
+            (
+                PanelPresence {
+                    full_panel: true,
+                    os_visible: true,
+                    engaged: false,
+                },
+                false,
+            ),
+            (
+                PanelPresence {
+                    full_panel: false,
+                    os_visible: true,
+                    engaged: true,
+                },
+                false,
+            ),
+            (
+                PanelPresence {
+                    full_panel: true,
+                    os_visible: false,
+                    engaged: true,
+                },
+                false,
+            ),
+        ] {
+            assert_eq!(presence.is_open(), open, "{presence:?}");
+            let mut sm = HotkeyTriggerStateMachine::new();
+            sm.mark_shown();
+            assert_eq!(
+                sm.on_hotkey_pressed_observed(HYBRID, presence, Instant::now()),
+                TriggerOutcome::Show,
+                "{presence:?}"
+            );
+        }
+    }
+
+    const VK_V: u32 = 0x56;
+    const VK_CTRL: u32 = 0x11;
+    const CTRL_ONLY: HotkeyModifiers = HotkeyModifiers {
+        ctrl: true,
+        alt: false,
+        shift: false,
+        win: false,
+    };
+
+    fn win_v_engine() -> HookDecisionEngine {
+        HookDecisionEngine::new(vec![HookBinding {
+            event: HotkeyEventKind::TogglePanelPressed,
+            modifiers: WIN_ONLY,
+            vk: VK_V,
+        }])
+    }
+
+    fn key(vk: u32, down: bool, was_down: bool, mods: HotkeyModifiers) -> RawKeyInput {
+        RawKeyInput {
+            vk,
+            is_key_down: down,
+            is_injected_self: false,
+            key_was_down: was_down,
+            physical_mods: mods,
+        }
+    }
+
+    #[test]
+    fn hook_missed_keyup_does_not_swallow_the_next_press() {
+        let mut engine = win_v_engine();
+        let first = engine.process(key(VK_V, true, false, WIN_ONLY));
+        assert_eq!(first.emit, Some(HotkeyEventKind::TogglePanelPressed));
+        // The V keyup never reaches the hook. The next Win+V is a fresh press (V was up), not
+        // an auto-repeat, so it must open the panel instead of being swallowed.
+        let second = engine.process(key(VK_V, true, false, WIN_ONLY));
+        assert_eq!(
+            second,
+            HookDecision {
+                suppress: true,
+                send_win_mask: true,
+                emit: Some(HotkeyEventKind::TogglePanelPressed),
+            }
+        );
+        // A real auto-repeat of that press is still swallowed without a second event.
+        let repeat = engine.process(key(VK_V, true, true, WIN_ONLY));
+        assert_eq!(repeat.emit, None);
+        assert!(repeat.suppress);
+        // Exactly one entry is left for the paired keyup.
+        assert!(engine.process(key(VK_V, false, true, WIN_ONLY)).suppress);
+        assert_eq!(
+            engine.process(key(VK_V, false, false, WIN_ONLY)),
+            HookDecision::PASS
+        );
+    }
+
+    #[test]
+    fn hook_ignores_auto_paste_ctrl_v_and_keeps_the_next_press() {
+        let mut engine = win_v_engine();
+        // Win+V opens the panel; the user is still holding V when an item is pasted.
+        assert!(
+            engine
+                .process(key(VK_V, true, false, WIN_ONLY))
+                .emit
+                .is_some()
+        );
+        // Auto-paste injects Ctrl+V tagged as our own input: it passes straight through and
+        // never consumes the swallowed V keyup.
+        for (vk, down) in [
+            (VK_CTRL, true),
+            (VK_V, true),
+            (VK_V, false),
+            (VK_CTRL, false),
+        ] {
+            let injected = RawKeyInput {
+                is_injected_self: true,
+                ..key(vk, down, false, CTRL_ONLY)
+            };
+            assert_eq!(
+                engine.process(injected),
+                HookDecision::PASS,
+                "{vk:#x} {down}"
+            );
+        }
+        // The user's own V keyup is still paired and swallowed.
+        assert!(engine.process(key(VK_V, false, true, WIN_ONLY)).suppress);
+        // The next Win+V opens the panel on the first press.
+        assert_eq!(
+            engine.process(key(VK_V, true, false, WIN_ONLY)).emit,
+            Some(HotkeyEventKind::TogglePanelPressed)
+        );
+        // An untagged Ctrl+V (another tool) never matches the Win+V binding.
+        assert_eq!(
+            engine.process(key(VK_V, true, false, CTRL_ONLY)),
+            HookDecision::PASS
+        );
     }
 }

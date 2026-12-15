@@ -89,8 +89,9 @@ mod windows_impl {
         HotkeyModifiers, RawKeyInput,
     };
 
-    /// Tag placed in `KEYBDINPUT::dwExtraInfo` so our hook callback ignores our own mask keyup.
-    const CLIPBOARDX_MASK_EXTRA_INFO: usize = 0x4342_584D;
+    /// Tag placed in `KEYBDINPUT::dwExtraInfo` so our hook callback ignores our own input (the
+    /// Start-menu mask keyup and the auto-paste `Ctrl+V`).
+    const CLIPBOARDX_MASK_EXTRA_INFO: usize = crate::hotkey::SELF_INJECTED_EXTRA_INFO;
     /// Microsoft-reserved unassigned virtual key used to suppress the Start menu after `Win+*`.
     const VK_WIN_MASK: u16 = 0xE8;
 
@@ -298,10 +299,14 @@ mod windows_impl {
         let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         let is_injected_self = kb.dwExtraInfo == CLIPBOARDX_MASK_EXTRA_INFO;
         let physical_mods = query_physical_modifiers();
+        // The async key state is only updated after the hook returns, so it still holds the
+        // state from before this event: down means this keydown is an auto-repeat.
+        let key_was_down = i32::try_from(kb.vkCode).is_ok_and(is_vk_down);
         Some(RawKeyInput {
             vk: kb.vkCode,
             is_key_down,
             is_injected_self,
+            key_was_down,
             physical_mods,
         })
     }
