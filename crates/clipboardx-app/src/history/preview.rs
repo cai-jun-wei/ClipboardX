@@ -9,12 +9,13 @@ use clipboardx_model::{ClipItem, ClipItemId, ClipKind, RgbHex, SmartSubtype};
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, FontWeight, HighlightStyle, Image, ImageSource, IntoElement, ObjectFit,
-    SharedString, StyledText, Window, div, img, px,
+    AnyElement, AnyView, App, Context, DragMoveEvent, FontWeight, HighlightStyle, Hsla, Image,
+    ImageSource, IntoElement, MouseButton, ObjectFit, Render, SharedString, StyledText, Window,
+    div, img, px,
 };
 use rust_i18n::t;
 
-use crate::icons::kit_icon;
+use crate::icons::{kit_icon, mark_row_drag_started, press_row_drag_handle};
 use crate::theme::{
     ThemePalette, contrasting_fg_for_hex, mono_font_family, parse_hex_str_hsla, ui_weight_bold,
 };
@@ -25,6 +26,68 @@ pub type AppAction = Rc<dyn Fn(&mut App)>;
 pub type StringAction = Rc<dyn Fn(String)>;
 pub type SnippetCopyAction = Rc<dyn Fn(SharedString, String, &mut App)>;
 pub type SaveImageAction = Rc<dyn Fn(ClipItemId, &mut App)>;
+pub type OcrSplitDragAction = Rc<dyn Fn(&DragMoveEvent<OcrSplitDrag>, &mut Window, &mut App)>;
+
+/// Height of the drag handle between the image well and the OCR box.
+pub const OCR_SPLIT_HANDLE_HEIGHT: f32 = 10.0;
+/// Character budget for the middle-ellipsized image path line.
+const IMAGE_PATH_MAX_CHARS: usize = 46;
+
+/// Drag payload for the image/OCR splitter; carries nothing, the pointer position is enough.
+#[derive(Clone, Copy)]
+pub struct OcrSplitDrag;
+
+/// Invisible drag view: the splitter moves itself, so nothing follows the pointer.
+struct OcrSplitGhost;
+
+impl Render for OcrSplitGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// Plain text tooltip (full image path, splitter hint) drawn in the panel palette.
+struct TextTooltip {
+    text: SharedString,
+    bg: Hsla,
+    fg: Hsla,
+}
+
+impl Render for TextTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
+        div()
+            .max_w(px(360.0))
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(6.0))
+            .bg(self.bg)
+            .font_family(mono_font_family())
+            .text_size(crate::theme::fs(10.0))
+            .line_height(crate::theme::fs(14.0))
+            .text_color(self.fg)
+            .child(self.text.clone())
+    }
+}
+
+fn text_tooltip(
+    text: impl Into<SharedString>,
+    palette: &ThemePalette,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    let (bg, fg) = (palette.bg_elevated, palette.text_primary);
+    move |_, cx| {
+        let text = text.clone();
+        cx.new(|_| TextTooltip { text, bg, fg }).into()
+    }
+}
+
+/// On-disk path of the previewed image clip, resolved lazily after selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImagePathView<'a> {
+    Pending,
+    Ready(&'a str),
+    Unavailable,
+}
 
 /// Actions emitted from interactive buttons inside the right preview pane.
 #[derive(Clone)]
@@ -36,6 +99,8 @@ pub struct PreviewCallbacks {
     pub on_save_image: SaveImageAction,
     pub on_toggle_image_scale: AppAction,
     pub on_run_ocr: Rc<dyn Fn(ClipItemId)>,
+    pub on_ocr_split_drag: OcrSplitDragAction,
+    pub on_ocr_split_reset: AppAction,
     pub on_toggle_favorite: Rc<dyn Fn(ClipItemId)>,
     pub on_edit_alias: WindowAction,
     pub on_edit_group: WindowAction,
@@ -243,6 +308,8 @@ pub struct PreviewRenderProps<'a> {
     pub native_ocr_tag: &'a str,
     pub ocr_running: bool,
     pub search_query: &'a str,
+    pub image_path: ImagePathView<'a>,
+    pub ocr_pane_height: f32,
 }
 
 /// Renders the right-side preview surface (`bg/surface`, radius `12px`,
@@ -331,6 +398,8 @@ pub fn render_preview_card(
         props.native_ocr_tag,
         props.ocr_running,
         props.search_query,
+        props.image_path,
+        props.ocr_pane_height,
         palette,
         callbacks,
     );
@@ -363,6 +432,8 @@ fn render_main_section(
     native_ocr_tag: &str,
     ocr_running: bool,
     search_query: &str,
+    image_path: ImagePathView<'_>,
+    ocr_pane_height: f32,
     palette: &ThemePalette,
     callbacks: &PreviewCallbacks,
 ) -> AnyElement {
@@ -370,11 +441,15 @@ fn render_main_section(
         ClipKind::Image => render_image_main(
             item,
             prep,
-            image_preview,
-            image_actual_size,
-            copied_badge,
-            native_ocr_tag,
-            ocr_running,
+            ImageMainProps {
+                image_preview,
+                actual_size: image_actual_size,
+                copied_badge,
+                native_ocr_tag,
+                ocr_running,
+                image_path,
+                ocr_pane_height,
+            },
             palette,
             callbacks,
         ),
@@ -817,22 +892,39 @@ fn render_jwt_main(
         .into_any_element()
 }
 
-/// Renders the image preview canvas well and the secondary scrollable OCR card.
-#[allow(clippy::too_many_arguments)]
+/// Per-render inputs of the image preview body.
+struct ImageMainProps<'a> {
+    image_preview: Option<Arc<Image>>,
+    actual_size: bool,
+    copied_badge: Option<&'a str>,
+    native_ocr_tag: &'a str,
+    ocr_running: bool,
+    image_path: ImagePathView<'a>,
+    ocr_pane_height: f32,
+}
+
+/// Renders the image preview canvas well, the drag handle, and the resizable OCR card.
 fn render_image_main(
     item: &ClipItem,
     prep: &PreparedPreview,
-    image_preview: Option<Arc<Image>>,
-    actual_size: bool,
-    copied_badge: Option<&str>,
-    native_ocr_tag: &str,
-    ocr_running: bool,
+    props: ImageMainProps<'_>,
     palette: &ThemePalette,
     callbacks: &PreviewCallbacks,
 ) -> AnyElement {
+    let ImageMainProps {
+        image_preview,
+        actual_size,
+        copied_badge,
+        native_ocr_tag,
+        ocr_running,
+        image_path,
+        ocr_pane_height,
+    } = props;
     let (w, h) = prep.image_dims;
     let ocr_cb = Rc::clone(&callbacks.on_run_ocr);
     let copy_ocr_cb = Rc::clone(&callbacks.on_copy_snippet);
+    let split_drag_cb = Rc::clone(&callbacks.on_ocr_split_drag);
+    let split_reset_cb = Rc::clone(&callbacks.on_ocr_split_reset);
     let item_id = item.summary.id;
     let ocr_text = item.summary.ocr_text.trim().to_owned();
     let has_ocr = !ocr_text.is_empty();
@@ -845,16 +937,115 @@ fn render_image_main(
         format!("PNG · {}", format_bytes(item.summary.byte_size))
     };
 
+    let image_view = if let Some(decoded) = image_preview {
+        let mut image_el = img(ImageSource::Image(decoded)).rounded(px(7.0));
+        if !actual_size {
+            // Fill the well (which shrinks as the OCR box grows) but never upscale past
+            // the original pixel size.
+            image_el = image_el.size_full().object_fit(ObjectFit::Contain);
+            if w > 0 && h > 0 {
+                image_el = image_el.max_w(px(w as f32)).max_h(px(h as f32));
+            }
+            div()
+                .flex_1()
+                .w_full()
+                .min_h_0()
+                .relative()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(image_el),
+                )
+                .into_any_element()
+        } else {
+            if w > 0 && h > 0 {
+                image_el = image_el.w(px(w as f32)).h(px(h as f32));
+            }
+            div()
+                .id("preview-img-actual-scroll")
+                .flex_1()
+                .w_full()
+                .min_h_0()
+                .overflow_scroll()
+                .flex()
+                .items_start()
+                .justify_center()
+                .child(image_el)
+                .into_any_element()
+        }
+    } else {
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .font_family(mono_font_family())
+            .text_size(crate::theme::fs(11.0))
+            .text_color(palette.text_muted)
+            .child(format!("PNG {w} × {h}"))
+            .into_any_element()
+    };
+
+    let path_row = render_image_path_row(image_path, copied_badge, palette, callbacks);
+
+    // Splitter between the image well and the OCR box: drag to resize, double-click to reset.
+    let handle_grip = palette.text_muted;
+    let handle_grip_hover = palette.text_secondary;
+    let splitter = div()
+        .id("img-ocr-splitter")
+        .w_full()
+        .h(px(OCR_SPLIT_HANDLE_HEIGHT))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_row_resize()
+        .group("img-ocr-splitter")
+        .tooltip(text_tooltip(
+            t!("preview.ocr_resize_hint").to_string(),
+            palette,
+        ))
+        .on_mouse_down(MouseButton::Left, |_, _, _| {
+            // Keep the borderless-window blind drag from moving the window.
+            press_row_drag_handle();
+        })
+        .on_drag(OcrSplitDrag, |_, _, _, cx| {
+            mark_row_drag_started();
+            cx.new(|_| OcrSplitGhost)
+        })
+        .on_click(move |ev, _, cx| {
+            if ev.click_count() >= 2 {
+                split_reset_cb(cx);
+            }
+        })
+        .child(
+            div()
+                .w(px(36.0))
+                .h(px(3.0))
+                .rounded(px(2.0))
+                .bg(handle_grip)
+                .opacity(0.45)
+                .group_hover("img-ocr-splitter", |s| s.bg(handle_grip_hover).opacity(0.9)),
+        );
+
     div()
+        .id("img-ocr-split-pane")
         .size_full()
         .flex()
         .flex_col()
-        .gap(px(10.0))
-        // Upper sunken image well (bg/code, r=10, spacious breathing room)
+        .on_drag_move(move |ev: &DragMoveEvent<OcrSplitDrag>, window, cx| {
+            split_drag_cb(ev, window, cx)
+        })
+        // Upper sunken image well (bg/code, r=10); shrinks as the OCR box grows.
         .child(
             div()
                 .flex_1()
-                .min_h(px(140.0))
+                .min_h(px(56.0))
                 .w_full()
                 .rounded(px(10.0))
                 .bg(palette.bg_code)
@@ -866,78 +1057,27 @@ fn render_image_main(
                 .items_center()
                 .justify_between()
                 .gap(px(6.0))
-                .child(if let Some(decoded) = image_preview {
-                    let mut image_el = img(ImageSource::Image(decoded)).rounded(px(7.0));
-                    if !actual_size {
-                        if w > 0 && h > 0 {
-                            let max_w = 340.0_f32;
-                            let max_h = 134.0_f32;
-                            let scale = (max_w / w as f32).min(max_h / h as f32).min(1.0);
-                            let draw_w = (w as f32 * scale).round().max(16.0);
-                            let draw_h = (h as f32 * scale).round().max(16.0);
-                            image_el = image_el
-                                .w(px(draw_w))
-                                .h(px(draw_h))
-                                .object_fit(ObjectFit::Contain);
-                        } else {
-                            image_el = image_el
-                                .max_w_full()
-                                .max_h(px(134.0))
-                                .object_fit(ObjectFit::Contain);
-                        }
-                        div()
-                            .flex_1()
-                            .w_full()
-                            .min_h_0()
-                            .overflow_hidden()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(image_el)
-                            .into_any_element()
-                    } else {
-                        if w > 0 && h > 0 {
-                            image_el = image_el.w(px(w as f32)).h(px(h as f32));
-                        }
-                        div()
-                            .id("preview-img-actual-scroll")
-                            .flex_1()
-                            .w_full()
-                            .min_h_0()
-                            .overflow_scroll()
-                            .flex()
-                            .items_start()
-                            .justify_center()
-                            .child(image_el)
-                            .into_any_element()
-                    }
-                } else {
-                    div()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .font_family(mono_font_family())
-                        .text_size(crate::theme::fs(11.0))
-                        .text_color(palette.text_muted)
-                        .child(format!("PNG {w} × {h}"))
-                        .into_any_element()
-                })
+                .overflow_hidden()
+                .child(image_view)
                 .child(
                     div()
+                        .flex_shrink_0()
                         .font_family(mono_font_family())
                         .text_size(crate::theme::fs(10.0))
                         .line_height(crate::theme::fs(13.0))
                         .text_color(palette.text_muted)
                         .child(canvas_caption),
-                ),
+                )
+                .child(path_row),
         )
+        .child(splitter)
         // Lower OCR well (bg/code, r=9): quiet secondary copy button so bottom blue CTA stays sole primary focus.
         .child(
             div()
                 .w_full()
-                .flex_shrink_0()
-                .max_h(px(86.0))
+                .h(px(ocr_pane_height))
+                .min_h(px(clipboardx_model::LayoutSpec::OCR_PANE_MIN_HEIGHT))
+                .flex_shrink()
                 .rounded(px(9.0))
                 .bg(palette.bg_code)
                 .px(px(10.0))
@@ -949,6 +1089,7 @@ fn render_image_main(
                 .child(
                     div()
                         .w_full()
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
                         .justify_between()
@@ -976,7 +1117,13 @@ fn render_image_main(
                                             .text_size(crate::theme::fs(9.0))
                                             .line_height(crate::theme::fs(12.0))
                                             .text_color(palette.text_muted)
-                                            .child(format!("{ocr_char_count} 字 · 可滚动")),
+                                            .child(
+                                                t!(
+                                                    "preview.ocr_char_count",
+                                                    count = ocr_char_count
+                                                )
+                                                .to_string(),
+                                            ),
                                     )
                                 }),
                         )
@@ -1060,7 +1207,8 @@ fn render_image_main(
                     div()
                         .id("img-ocr-text-scroll")
                         .w_full()
-                        .max_h(px(48.0))
+                        .flex_1()
+                        .min_h_0()
                         .overflow_y_scroll()
                         .text_size(crate::theme::fs(11.0))
                         .line_height(crate::theme::fs(16.0))
@@ -1081,6 +1229,147 @@ fn render_image_main(
                 ),
         )
         .into_any_element()
+}
+
+/// Label of the reveal-in-file-manager action for the current OS.
+fn reveal_in_file_manager_label() -> String {
+    if cfg!(target_os = "windows") {
+        t!("preview.reveal_in_explorer").to_string()
+    } else if cfg!(target_os = "macos") {
+        t!("preview.reveal_in_finder").to_string()
+    } else {
+        t!("preview.reveal_in_files").to_string()
+    }
+}
+
+/// One-line absolute path of the image file: middle-ellipsized text (click copies, hover
+/// shows the full path), a copy-path chip, and a reveal-in-file-manager button.
+fn render_image_path_row(
+    image_path: ImagePathView<'_>,
+    copied_badge: Option<&str>,
+    palette: &ThemePalette,
+    callbacks: &PreviewCallbacks,
+) -> AnyElement {
+    let row = div()
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(6.0));
+    let path = match image_path {
+        ImagePathView::Ready(path) => path,
+        ImagePathView::Pending | ImagePathView::Unavailable => {
+            let label = if image_path == ImagePathView::Pending {
+                t!("preview.image_path_pending").to_string()
+            } else {
+                t!("preview.image_path_unavailable").to_string()
+            };
+            return row
+                .justify_center()
+                .font_family(mono_font_family())
+                .text_size(crate::theme::fs(10.0))
+                .line_height(crate::theme::fs(13.0))
+                .text_color(palette.text_muted)
+                .child(label)
+                .into_any_element();
+        }
+    };
+
+    let copied = copied_badge == Some("img-path-copy");
+    let copy_text_cb = Rc::clone(&callbacks.on_copy_snippet);
+    let copy_btn_cb = Rc::clone(&callbacks.on_copy_snippet);
+    let reveal_cb = Rc::clone(&callbacks.on_reveal_file);
+    let path_for_text = path.to_owned();
+    let path_for_btn = path.to_owned();
+    let path_for_reveal = path.to_owned();
+    let reveal_label = reveal_in_file_manager_label();
+
+    row.child(
+        div()
+            .id("img-path-text")
+            .flex_1()
+            .min_w_0()
+            .cursor_pointer()
+            .px(px(6.0))
+            .py(px(2.0))
+            .rounded(px(5.0))
+            .hover(|s| s.bg(palette.bg_hover))
+            .font_family(mono_font_family())
+            .text_size(crate::theme::fs(10.0))
+            .line_height(crate::theme::fs(13.0))
+            .text_color(palette.text_secondary)
+            .truncate()
+            .tooltip(text_tooltip(path.to_owned(), palette))
+            .on_click(move |_, _, cx| {
+                copy_text_cb(
+                    SharedString::from("img-path-copy"),
+                    path_for_text.clone(),
+                    cx,
+                )
+            })
+            .child(clipboardx_core::image_export::ellipsize_middle(
+                path,
+                IMAGE_PATH_MAX_CHARS,
+            )),
+    )
+    .child(
+        div()
+            .id("img-path-copy-btn")
+            .flex_shrink_0()
+            .cursor_pointer()
+            .px(px(7.0))
+            .py(px(2.0))
+            .rounded(px(5.0))
+            .flex()
+            .items_center()
+            .gap(px(3.0))
+            .bg(if copied {
+                palette.accent_green_soft
+            } else {
+                palette.bg_elevated
+            })
+            .hover(|s| if copied { s } else { s.bg(palette.bg_hover) })
+            .text_size(crate::theme::fs(10.0))
+            .line_height(crate::theme::fs(13.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(if copied {
+                palette.accent_green
+            } else {
+                palette.text_secondary
+            })
+            .on_click(move |_, _, cx| {
+                copy_btn_cb(
+                    SharedString::from("img-path-copy"),
+                    path_for_btn.clone(),
+                    cx,
+                )
+            })
+            .when(!copied, |el| {
+                el.child(kit_icon(IconName::Copy, 10.0, palette.text_secondary))
+            })
+            .child(if copied {
+                format!("{} ✓", t!("preview.copied"))
+            } else {
+                t!("preview.copy_path").to_string()
+            }),
+    )
+    .child(
+        div()
+            .id("img-path-reveal-btn")
+            .flex_shrink_0()
+            .cursor_pointer()
+            .size(px(20.0))
+            .rounded(px(5.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(palette.bg_elevated)
+            .hover(|s| s.bg(palette.bg_hover))
+            .tooltip(text_tooltip(reveal_label, palette))
+            .on_click(move |_, _, _| reveal_cb(path_for_reveal.clone()))
+            .child(kit_icon(IconName::Folder, 11.0, palette.text_secondary)),
+    )
+    .into_any_element()
 }
 
 fn render_files_main(

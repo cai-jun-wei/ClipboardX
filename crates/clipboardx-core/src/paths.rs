@@ -11,6 +11,8 @@ pub struct AppPaths {
     pub history_db_path: PathBuf,
     pub vault_db_path: PathBuf,
     pub blobs_dir: PathBuf,
+    /// Plain PNG copies of previewed image clips (see `image_export`); emptied on start.
+    pub image_exports_dir: PathBuf,
     pub plugins_dir: PathBuf,
     pub updates_dir: PathBuf,
     pub logs_dir: PathBuf,
@@ -29,6 +31,7 @@ impl AppPaths {
             history_db_path: root.join("history.db"),
             vault_db_path: root.join("vault.db"),
             blobs_dir: root.join("blobs"),
+            image_exports_dir: root.join("image-cache"),
             plugins_dir: root.join("plugins"),
             updates_dir: root.join("updates"),
             logs_dir: root.join("logs"),

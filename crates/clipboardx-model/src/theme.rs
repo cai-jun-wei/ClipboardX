@@ -241,6 +241,37 @@ impl LayoutSpec {
     pub const SETTINGS_CARD_RADIUS: f32 = 9.0;
 
     pub const COLLAPSE_DURATION_MS: u64 = 180;
+
+    /// Default height of the OCR text box under an image preview.
+    pub const OCR_PANE_DEFAULT_HEIGHT: f32 = 180.0;
+    /// Smallest height the OCR text box can be dragged to.
+    pub const OCR_PANE_MIN_HEIGHT: f32 = 80.0;
+    /// Largest share of the image preview area the OCR text box may take.
+    pub const OCR_PANE_MAX_RATIO: f32 = 0.7;
+
+    /// Clamps a dragged OCR box height to `[OCR_PANE_MIN_HEIGHT, 70% of pane_height]`.
+    ///
+    /// `pane_height` is the full image preview area (image well + handle + OCR box); when it
+    /// is unknown or too small for the ratio cap, the minimum height wins.
+    pub fn clamp_ocr_pane_height(height: f32, pane_height: Option<f32>) -> f32 {
+        let min = Self::OCR_PANE_MIN_HEIGHT;
+        let height = if height.is_finite() {
+            height
+        } else {
+            Self::OCR_PANE_DEFAULT_HEIGHT
+        };
+        let max = pane_height
+            .filter(|h| h.is_finite() && *h > 0.0)
+            .map_or(f32::MAX, |h| (h * Self::OCR_PANE_MAX_RATIO).max(min));
+        height.clamp(min, max)
+    }
+
+    /// OCR box height to draw from the stored setting; `None` or a corrupt value uses the default.
+    pub fn ocr_pane_height_from_setting(stored: Option<u32>) -> f32 {
+        stored.map_or(Self::OCR_PANE_DEFAULT_HEIGHT, |h| {
+            Self::clamp_ocr_pane_height(h as f32, None)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -257,6 +288,27 @@ mod tests {
             }
         };
         0.2126 * lin(c.r_u8()) + 0.7152 * lin(c.g_u8()) + 0.0722 * lin(c.b_u8())
+    }
+
+    #[test]
+    fn ocr_pane_height_clamps_to_min_and_ratio_cap() {
+        let pane = Some(300.0);
+        assert_eq!(LayoutSpec::clamp_ocr_pane_height(20.0, pane), 80.0);
+        assert_eq!(LayoutSpec::clamp_ocr_pane_height(150.0, pane), 150.0);
+        assert!((LayoutSpec::clamp_ocr_pane_height(400.0, pane) - 210.0).abs() < 0.01);
+        // Tiny panes keep the minimum instead of producing max < min.
+        assert_eq!(LayoutSpec::clamp_ocr_pane_height(200.0, Some(90.0)), 80.0);
+        // Unknown pane height only enforces the minimum.
+        assert_eq!(LayoutSpec::clamp_ocr_pane_height(500.0, None), 500.0);
+        assert_eq!(LayoutSpec::clamp_ocr_pane_height(f32::NAN, pane), 180.0);
+    }
+
+    #[test]
+    fn ocr_pane_height_setting_falls_back_to_default() {
+        assert_eq!(LayoutSpec::ocr_pane_height_from_setting(None), 180.0);
+        assert_eq!(LayoutSpec::ocr_pane_height_from_setting(Some(10)), 80.0);
+        assert_eq!(LayoutSpec::ocr_pane_height_from_setting(Some(240)), 240.0);
+        assert!(LayoutSpec::OCR_PANE_DEFAULT_HEIGHT >= 160.0);
     }
 
     #[test]

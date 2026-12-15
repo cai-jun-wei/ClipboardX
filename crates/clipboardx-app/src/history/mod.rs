@@ -27,8 +27,8 @@ use gpui_kit::{
 use rust_i18n::t;
 
 use crate::history::preview::{
-    PreparedPreview, PreviewCallbacks, PreviewRenderProps, build_query_highlights,
-    decode_base64_bytes, format_clip_time, render_preview_card,
+    ImagePathView, OCR_SPLIT_HANDLE_HEIGHT, PreparedPreview, PreviewCallbacks, PreviewRenderProps,
+    build_query_highlights, decode_base64_bytes, format_clip_time, render_preview_card,
 };
 use crate::icons::{
     AppIcon, app_icon, input_shield, is_blind_dragging, kit_icon, mark_row_drag_started,
@@ -161,6 +161,20 @@ pub struct HistoryPanel {
     outbound_drag_unsupported: bool,
     copied_clear_task: Option<Task<()>>,
     vault_delete_confirm_task: Option<Task<()>>,
+    /// On-disk path of the selected image clip, resolved off the UI thread.
+    image_path: Option<(ClipItemId, ImagePathState)>,
+    image_path_task: Option<Task<()>>,
+    /// Current OCR box height under image previews (logical px), dragged by the splitter.
+    ocr_pane_height: f32,
+    ocr_pane_save_task: Option<Task<()>>,
+}
+
+/// Resolution state of the selected image clip's on-disk path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ImagePathState {
+    Pending,
+    Ready(String),
+    Unavailable,
 }
 
 impl Focusable for HistoryPanel {
@@ -281,6 +295,10 @@ impl HistoryPanel {
             outbound_drag_unsupported: false,
             copied_clear_task: None,
             vault_delete_confirm_task: None,
+            image_path: None,
+            image_path_task: None,
+            ocr_pane_height: LayoutSpec::ocr_pane_height_from_setting(cfg.ocr_pane_height),
+            ocr_pane_save_task: None,
         };
         panel.refresh_items(cx);
         panel
@@ -1606,6 +1624,79 @@ impl HistoryPanel {
         }));
     }
 
+    /// Starts resolving the selected image clip's on-disk path (a plain PNG copy under the
+    /// data directory) on a background thread, once per selected image.
+    fn ensure_image_path(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(id) = self
+            .selected_item
+            .as_ref()
+            .filter(|it| it.summary.kind == ClipKind::Image)
+            .map(|it| it.summary.id)
+        else {
+            return;
+        };
+        if self.image_path.as_ref().is_some_and(|(pid, _)| *pid == id) {
+            return;
+        }
+        self.image_path = Some((id, ImagePathState::Pending));
+        let service = self.runtime.service.clone();
+        let dir = self.runtime.image_exports_dir().to_path_buf();
+        let job = cx
+            .background_executor()
+            .spawn(async move { service.export_image_file(id, &dir) });
+        self.image_path_task = Some(cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |panel, cx| {
+                if panel.image_path.as_ref().map(|(pid, _)| *pid) != Some(id) {
+                    return;
+                }
+                let state = match result {
+                    Ok(path) => ImagePathState::Ready(path.display().to_string()),
+                    Err(err) => {
+                        tracing::warn!(error = %err, "write image copy for path display failed");
+                        ImagePathState::Unavailable
+                    }
+                };
+                panel.image_path = Some((id, state));
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Applies a splitter drag: `target` is the wanted OCR box height and `pane_height` the
+    /// whole image preview area. The setting is written once the drag pauses.
+    fn set_ocr_pane_height(
+        &mut self,
+        target: f32,
+        pane_height: Option<f32>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let height = LayoutSpec::clamp_ocr_pane_height(target, pane_height).round();
+        if (height - self.ocr_pane_height).abs() < 0.5 {
+            return;
+        }
+        self.ocr_pane_height = height;
+        cx.notify();
+        self.ocr_pane_save_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let _ = this.update(cx, |panel, _| {
+                panel
+                    .runtime
+                    .remember_ocr_pane_height(Some(panel.ocr_pane_height as u32));
+            });
+        }));
+    }
+
+    /// Double-click on the splitter: back to the default OCR box height.
+    fn reset_ocr_pane_height(&mut self, cx: &mut Context<'_, Self>) {
+        self.ocr_pane_save_task = None;
+        self.ocr_pane_height = LayoutSpec::OCR_PANE_DEFAULT_HEIGHT;
+        self.runtime.remember_ocr_pane_height(None);
+        cx.notify();
+    }
+
     fn save_image_to_disk(&mut self, id: ClipItemId, cx: &mut Context<'_, Self>) {
         let Ok(ClipboardPayload::Image { png_bytes, .. }) =
             self.runtime.service.load_payload_for_paste(id, false)
@@ -1691,6 +1782,7 @@ impl Render for HistoryPanel {
             t!("search.count_items", count = self.total_count).to_string()
         };
 
+        self.ensure_image_path(cx);
         let cached_image = self.selected_item.as_ref().and_then(|item| {
             self.cached_image
                 .as_ref()
@@ -3271,6 +3363,8 @@ impl HistoryPanel {
         let weak_alias = cx.weak_entity();
         let weak_group = cx.weak_entity();
         let weak_scale = cx.weak_entity();
+        let weak_split = cx.weak_entity();
+        let weak_split_reset = cx.weak_entity();
 
         let group_name = self.selected_item.as_ref().and_then(|item| {
             item.summary.group_id.and_then(|gid| {
@@ -3334,6 +3428,19 @@ impl HistoryPanel {
                     p.image_actual_size = !p.image_actual_size;
                     cx.notify();
                 });
+            }),
+            on_ocr_split_drag: Rc::new(move |ev, _, cx| {
+                // The OCR box sits at the bottom of the pane, below the splitter's centre.
+                let pane_height = f32::from(ev.bounds.size.height);
+                let target = f32::from(ev.bounds.bottom())
+                    - f32::from(ev.event.position.y)
+                    - OCR_SPLIT_HANDLE_HEIGHT / 2.0;
+                let _ = weak_split.update(cx, |p, cx| {
+                    p.set_ocr_pane_height(target, Some(pane_height), cx);
+                });
+            }),
+            on_ocr_split_reset: Rc::new(move |cx| {
+                let _ = weak_split_reset.update(cx, |p, cx| p.reset_ocr_pane_height(cx));
             }),
             on_run_ocr: Rc::new(move |id| {
                 if was_blind_drag_consumed() {
@@ -3402,6 +3509,20 @@ impl HistoryPanel {
                 native_ocr_tag: &active_ocr_tag,
                 ocr_running,
                 search_query: &self.search_query,
+                image_path: match self.image_path.as_ref() {
+                    Some((pid, ImagePathState::Ready(path)))
+                        if self.selected_item.as_ref().map(|it| it.summary.id) == Some(*pid) =>
+                    {
+                        ImagePathView::Ready(path)
+                    }
+                    Some((pid, ImagePathState::Unavailable))
+                        if self.selected_item.as_ref().map(|it| it.summary.id) == Some(*pid) =>
+                    {
+                        ImagePathView::Unavailable
+                    }
+                    _ => ImagePathView::Pending,
+                },
+                ocr_pane_height: self.ocr_pane_height,
             },
             palette,
             &callbacks,

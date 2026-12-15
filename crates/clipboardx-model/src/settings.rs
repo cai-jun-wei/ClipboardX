@@ -251,6 +251,10 @@ pub struct AppConfig {
     /// Compact (single-column) panel width the user last resized to, in logical pixels.
     #[serde(default)]
     pub panel_slim_width: Option<u32>,
+    /// OCR text box height under an image preview the user dragged to, in logical pixels;
+    /// `None` uses `LayoutSpec::OCR_PANE_DEFAULT_HEIGHT`.
+    #[serde(default)]
+    pub ocr_pane_height: Option<u32>,
     pub vault_unlock_policy: VaultUnlockPolicy,
     pub vault_timeout_minutes: u32,
     pub ignore_confidential_clipboard: bool,
@@ -379,6 +383,7 @@ impl Default for AppConfig {
             panel_height: None,
             panel_dual_width: None,
             panel_slim_width: None,
+            ocr_pane_height: None,
             vault_unlock_policy: VaultUnlockPolicy::PromptWithTimeout,
             vault_timeout_minutes: 10,
             ignore_confidential_clipboard: true,

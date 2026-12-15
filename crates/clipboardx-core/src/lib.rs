@@ -8,6 +8,7 @@
 
 pub mod archive;
 pub mod config;
+pub mod image_export;
 pub mod inspector;
 pub mod paths;
 pub mod pinyin_index;

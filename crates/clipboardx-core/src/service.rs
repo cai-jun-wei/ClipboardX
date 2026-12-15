@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -11,6 +12,7 @@ use clipboardx_storage::crypto::sha256_hex;
 use clipboardx_storage::db::NewClipRecord;
 use serde_json::json;
 
+use crate::image_export::{image_export_path, write_image_export};
 use crate::inspector::inspect_text;
 use crate::pinyin_index::build_pinyin_index;
 use crate::search::{filter_and_rank_candidates, parse_query};
@@ -256,6 +258,35 @@ impl ClipboardService {
 
     pub fn get_item(&self, id: ClipItemId) -> Result<ClipItem, ClipboardXError> {
         Ok(self.store.get_item(id)?)
+    }
+
+    /// Returns an absolute path to a plain PNG copy of image clip `id` inside `dir`, writing
+    /// it on first use. Copies are named by content hash, so identical images share one file.
+    pub fn export_image_file(
+        &self,
+        id: ClipItemId,
+        dir: &Path,
+    ) -> Result<PathBuf, ClipboardXError> {
+        let item = self.store.get_item(id)?;
+        if item.summary.kind != ClipKind::Image {
+            return Err(ClipboardXError::Validation("not an image clip".to_owned()));
+        }
+        if let Some(path) = image_export_path(dir, &item.summary.content_hash)
+            && fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() == item.summary.byte_size)
+        {
+            return Ok(path);
+        }
+        let blob = item
+            .blob_ref
+            .ok_or_else(|| ClipboardXError::Validation("missing image blob_ref".to_owned()))?;
+        let png_bytes = self.store.blobs().get_bytes(&blob)?;
+        let hash = if image_export_path(dir, &item.summary.content_hash).is_some() {
+            item.summary.content_hash
+        } else {
+            sha256_hex(&png_bytes)
+        };
+        write_image_export(dir, &hash, &png_bytes)
+            .map_err(|err| ClipboardXError::Validation(format!("write image copy failed: {err}")))
     }
 
     /// Toggles the favorite (starred) flag and returns the new state.

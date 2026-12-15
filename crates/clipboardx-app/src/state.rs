@@ -142,6 +142,7 @@ pub struct AppRuntime {
     vault_db_path: PathBuf,
     blobs_dir: PathBuf,
     thumbs_dir: PathBuf,
+    image_exports_dir: PathBuf,
     updates_dir: PathBuf,
     config_store: ConfigStore,
     pub config: Arc<Mutex<AppConfig>>,
@@ -193,6 +194,8 @@ impl AppRuntime {
     pub fn bootstrap() -> Result<Rc<Self>, ClipboardXError> {
         let paths = AppPaths::resolve_default()?;
         ensure_runtime_dirs(&paths)?;
+        // Plain PNG copies from the last run are dropped; previews rewrite them on demand.
+        clipboardx_core::image_export::purge_image_exports(&paths.image_exports_dir);
 
         if let Ok(current_exe) = std::env::current_exe() {
             cleanup_stale_backup(&current_exe);
@@ -361,6 +364,7 @@ impl AppRuntime {
             vault_db_path: paths.vault_db_path,
             blobs_dir: paths.blobs_dir,
             thumbs_dir,
+            image_exports_dir: paths.image_exports_dir,
             updates_dir,
             config_store,
             config: shared_config,
@@ -669,6 +673,25 @@ impl AppRuntime {
             }
         });
         snapshot
+    }
+
+    /// Remembers the OCR box height the user dragged to; `None` restores the default.
+    pub fn remember_ocr_pane_height(&self, height: Option<u32>) {
+        let to_save = if let Ok(mut cfg) = self.config.lock() {
+            if cfg.ocr_pane_height == height {
+                return;
+            }
+            cfg.ocr_pane_height = height;
+            Some(cfg.clone())
+        } else {
+            None
+        };
+        if let Some(cfg_snap) = to_save {
+            let store = self.config_store.clone();
+            thread::spawn(move || {
+                let _ = store.save(&cfg_snap);
+            });
+        }
     }
 
     /// Remembers the panel size the user resized to (logical pixels) so the next open reuses
@@ -1031,6 +1054,11 @@ impl AppRuntime {
     /// Root directory holding `config.toml`, both encrypted databases, blobs, and thumbnails.
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
+    }
+
+    /// Directory holding plain PNG copies of previewed image clips (see `image_export`).
+    pub fn image_exports_dir(&self) -> &Path {
+        &self.image_exports_dir
     }
 
     /// Default directory under user data directory for `.cbx` offline backup dialogs.

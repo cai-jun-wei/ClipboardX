@@ -120,4 +120,20 @@ mod tests {
         assert!(!on_disk.background_auto_update);
         let _ = fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn ocr_pane_height_persists_and_defaults_when_absent() {
+        let dir = std::env::temp_dir().join(format!("clipboardx_cfg_ocr_{}", std::process::id()));
+        let store = ConfigStore::new(dir.join("config.toml"));
+        let mut cfg = store.load_or_default().unwrap();
+        assert_eq!(cfg.ocr_pane_height, None);
+        cfg.ocr_pane_height = Some(236);
+        store.save(&cfg).unwrap();
+        assert_eq!(store.load_or_default().unwrap().ocr_pane_height, Some(236));
+
+        cfg.ocr_pane_height = None;
+        store.save(&cfg).unwrap();
+        assert_eq!(store.load_or_default().unwrap().ocr_pane_height, None);
+        let _ = fs::remove_dir_all(dir);
+    }
 }
