@@ -71,7 +71,7 @@ pub fn ellipsize_middle(text: &str, max_chars: usize) -> String {
         return "…".to_owned();
     }
     let keep = max_chars - 1;
-    let tail = keep / 2 + keep % 2;
+    let tail = keep.div_ceil(2);
     let head = keep - tail;
     let mut out: String = text.chars().take(head).collect();
     out.push('…');

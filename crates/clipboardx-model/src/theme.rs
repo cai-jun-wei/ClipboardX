@@ -308,7 +308,7 @@ mod tests {
         assert_eq!(LayoutSpec::ocr_pane_height_from_setting(None), 180.0);
         assert_eq!(LayoutSpec::ocr_pane_height_from_setting(Some(10)), 80.0);
         assert_eq!(LayoutSpec::ocr_pane_height_from_setting(Some(240)), 240.0);
-        assert!(LayoutSpec::OCR_PANE_DEFAULT_HEIGHT >= 160.0);
+        const { assert!(LayoutSpec::OCR_PANE_DEFAULT_HEIGHT >= 160.0) };
     }
 
     #[test]
