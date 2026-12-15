@@ -106,6 +106,15 @@ class Prefs(context: Context) {
         get() = sp.getInt("bubble_y", 400)
         set(v) = sp.edit().putInt("bubble_y", v).apply()
 
+    /**
+     * Set when the background-capture accessibility service connects, cleared when the user
+     * turns it off. Still set while the service is no longer enabled means the system dropped it
+     * (MagicOS / EMUI do this after killing the app), so Settings shows a hint.
+     */
+    var a11yCaptureExpected: Boolean
+        get() = sp.getBoolean("a11y_capture_expected", false)
+        set(v) = edit { putBoolean("a11y_capture_expected", v) }
+
     // ---------------- Appearance ----------------
 
     var themeMode: ThemeMode
@@ -144,7 +153,7 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("clear_copied_secrets", true)
         set(v) = edit { putBoolean("clear_copied_secrets", v) }
 
-    /** 忽略来自这些应用（包名）分享的内容 */
+    /** 忽略来自这些应用（包名）的内容：分享，以及无障碍后台捕获（能知道复制发生在哪个应用） */
     var appBlacklist: List<String>
         get() = (sp.getString("app_blacklist", null) ?: DEFAULT_BLACKLIST.joinToString("\n"))
             .split('\n').map { it.trim() }.filter { it.isNotEmpty() }

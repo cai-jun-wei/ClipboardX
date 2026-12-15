@@ -35,6 +35,7 @@ import java.util.Locale
 /** History, vault and settings. A FragmentActivity so BiometricPrompt can attach to it. */
 class MainActivity : FragmentActivity(), SettingsHost {
     private var checkedOnFocus = false
+    private var droppedHintShown = false
     private var exportCallback: ((Uri) -> Unit)? = null
     private var importCallback: ((Uri) -> Unit)? = null
     private val localeTick = mutableIntStateOf(0)
@@ -98,6 +99,11 @@ class MainActivity : FragmentActivity(), SettingsHost {
         App.vault.isUnlocked()
         // Coming back from the overlay permission screen.
         if (App.prefs.bubbleEnabled) applyServices()
+        // MagicOS / EMUI often switch the capture accessibility service off when they kill the app.
+        if (!droppedHintShown && KeepAlive.a11yState(this) == A11yCaptureState.DroppedBySystem) {
+            droppedHintShown = true
+            App.toast(I18n.t("toast.a11y_dropped"))
+        }
     }
 
     override fun onStop() {
@@ -157,6 +163,20 @@ class MainActivity : FragmentActivity(), SettingsHost {
 
     override fun isAutofillEnabled(): Boolean =
         getSystemService(AutofillManager::class.java)?.hasEnabledAutofillServices() == true
+
+    override fun accessibilityCaptureState(): A11yCaptureState = KeepAlive.a11yState(this)
+
+    override fun openAccessibilitySettings() = KeepAlive.openAccessibilitySettings(this)
+
+    override fun isIgnoringBatteryOptimizations(): Boolean = KeepAlive.isIgnoringBatteryOptimizations(this)
+
+    override fun requestIgnoreBatteryOptimizations() = KeepAlive.requestIgnoreBatteryOptimizations(this)
+
+    override fun openLaunchManagement() = KeepAlive.openLaunchManagement(this)
+
+    override fun openAppDetails() {
+        runCatching { startActivity(KeepAlive.appDetails(this)) }
+    }
 
     override fun openAutofillSettings() {
         runCatching {

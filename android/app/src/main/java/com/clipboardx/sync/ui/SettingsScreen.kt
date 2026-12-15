@@ -54,10 +54,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.clipboardx.core.CbxArchive
 import com.clipboardx.core.CbxException
 import com.clipboardx.core.RetentionPolicy
 import com.clipboardx.core.VaultUnlockPolicy
+import com.clipboardx.sync.A11yCaptureState
 import com.clipboardx.sync.Api
 import com.clipboardx.sync.App
 import com.clipboardx.sync.BuildConfig
@@ -83,6 +86,12 @@ interface SettingsHost {
     fun openOverlayPermission()
     fun isAutofillEnabled(): Boolean
     fun openAutofillSettings()
+    fun accessibilityCaptureState(): A11yCaptureState
+    fun openAccessibilitySettings()
+    fun isIgnoringBatteryOptimizations(): Boolean
+    fun requestIgnoreBatteryOptimizations()
+    fun openLaunchManagement()
+    fun openAppDetails()
 }
 
 enum class SettingsSection(val i18nKey: String) {
@@ -169,6 +178,50 @@ private fun GeneralSection(host: SettingsHost) {
     }
     Spacer(Modifier.height(8.dp))
     Text(tr("settings.general.tile_hint"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    BackgroundCaptureRows(host)
+}
+
+/** 后台捕获（无障碍）与保持后台运行。状态在每次回到本页（从系统设置返回）时重新读取。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BackgroundCaptureRows(host: SettingsHost) {
+    var resumeTick by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumeTick++ }
+    val state = remember(resumeTick) { host.accessibilityCaptureState() }
+    val batteryOk = remember(resumeTick) { host.isIgnoringBatteryOptimizations() }
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val extra = LocalExtraColors.current
+
+    SectionTitle(tr("settings.general.bg_capture"))
+    Text(tr("settings.general.bg_capture_sub"), style = MaterialTheme.typography.bodySmall, color = muted)
+    Spacer(Modifier.height(6.dp))
+    val (stateKey, stateColor) = when (state) {
+        A11yCaptureState.Running -> "settings.general.bg_capture_running" to extra.green
+        A11yCaptureState.EnabledNotRunning -> "settings.general.bg_capture_not_running" to MaterialTheme.colorScheme.error
+        A11yCaptureState.DroppedBySystem -> "settings.general.bg_capture_dropped" to MaterialTheme.colorScheme.error
+        A11yCaptureState.Off -> "settings.general.bg_capture_off" to muted
+    }
+    Text(tr(stateKey), style = MaterialTheme.typography.bodyMedium, color = stateColor)
+    OutlinedButton(onClick = { host.openAccessibilitySettings() }) { Text(tr("settings.general.bg_capture_open")) }
+    Text(tr("settings.general.bg_capture_disclosure"), style = MaterialTheme.typography.bodySmall, color = muted)
+
+    SectionTitle(tr("settings.general.keep_alive"))
+    Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(tr("settings.general.battery"), style = MaterialTheme.typography.bodyLarge)
+            Text(
+                tr(if (batteryOk) "settings.general.battery_on" else "settings.general.battery_off"),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (batteryOk) extra.green else muted,
+            )
+        }
+        if (!batteryOk) TextButton(onClick = { host.requestIgnoreBatteryOptimizations() }) { Text(tr("settings.general.battery_request")) }
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = { host.openLaunchManagement() }) { Text(tr("settings.general.launch_mgmt")) }
+        TextButton(onClick = { host.openAppDetails() }) { Text(tr("settings.general.app_details")) }
+    }
+    Text(tr("settings.general.keep_alive_steps"), style = MaterialTheme.typography.bodySmall, color = muted)
 }
 
 @Composable

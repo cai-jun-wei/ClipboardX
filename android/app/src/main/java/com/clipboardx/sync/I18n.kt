@@ -33,8 +33,8 @@ object I18n {
         "search.placeholder" to ("搜索剪贴板、账号或拼音…" to "Search clips, accounts or pinyin…"),
         "search.count_items" to ("%{count} 条" to "%{count} items"),
         "search.empty_title" to ("暂无匹配记录" to "No matching clips"),
-        "search.empty_hint" to ("复制内容后回到 ClipboardX、点磁贴/通知按钮、分享到 ClipboardX 或打开悬浮球即可记录" to
-            "Copy something, then return to ClipboardX, tap the tile / notification action, share to ClipboardX or open the bubble"),
+        "search.empty_hint" to ("复制内容后回到 ClipboardX、点磁贴/通知按钮、分享到 ClipboardX 或打开悬浮球即可记录；在设置 → 常规里开启“后台捕获（无障碍）”可自动记录" to
+            "Copy something, then return to ClipboardX, tap the tile / notification action, share to ClipboardX or open the bubble; turn on background capture (accessibility) in Settings → General to record automatically"),
         "search.syntax_hint" to ("支持拼音、模糊匹配、type:image / app:微信 / /正则/" to "Pinyin, fuzzy, type:image / app:chrome / /regex/ supported"),
         "filter.all" to ("全部" to "All"),
         "filter.accounts" to ("账号" to "Accounts"),
@@ -157,6 +157,28 @@ object I18n {
         "settings.general.background" to ("后台常驻通知" to "Persistent notification"),
         "settings.general.background_sub" to ("保持同步连接，通知栏提供“记录剪贴板”按钮；Android 9 及以下可在后台自动记录" to
             "Keeps sync connected and adds a “Capture clipboard” action; on Android 9 and older it records in the background"),
+        "settings.general.bg_capture" to ("后台捕获（无障碍）" to "Background capture (accessibility)"),
+        "settings.general.bg_capture_sub" to ("在其他应用里复制时自动记入历史；已配对且开启“自动发送”时同时同步到其他设备。在系统“无障碍”设置里开启“ClipboardX 后台捕获”即可" to
+            "Saves what you copy in other apps to history, and syncs it when paired with auto-send on. Turn on “ClipboardX background capture” in the system Accessibility settings"),
+        "settings.general.bg_capture_disclosure" to ("隐私说明：无障碍权限只用来发现“复制”操作（点“复制”按钮、出现“已复制”提示、选中文字后收起），随后读取一次剪贴板。不读取、不保存屏幕内容；事件文字只在内存里比对，不写日志、不上传。黑名单应用和标记为敏感的内容会被跳过。Android 12+ 读取时系统可能弹出“已粘贴自剪贴板”提示" to
+            "Privacy: the accessibility permission is only used to notice copy actions (a tap on “Copy”, a “Copied” message, a selection being dismissed) and then read the clipboard once. Screen content is never read or stored; event text is only matched in memory, never logged or uploaded. Apps on the ignore list and clips marked sensitive are skipped. Android 12+ may show a “pasted from clipboard” notice on each read"),
+        "settings.general.bg_capture_running" to ("● 已开启，正在运行" to "● On and running"),
+        "settings.general.bg_capture_not_running" to ("● 已在系统里开启，但服务没有运行（应用可能被清理）。打开一次 ClipboardX，或在无障碍设置里关掉再打开" to
+            "● Enabled in system settings but not running (the app was probably killed). Open ClipboardX once, or turn it off and on again in Accessibility settings"),
+        "settings.general.bg_capture_dropped" to ("● 已被系统关闭：手机管家清理后台时常会关掉无障碍服务。请重新开启，并按下方“保持后台运行”设置" to
+            "● Turned off by the system: phone managers often disable accessibility services when they kill an app. Turn it back on and follow “Keep running in background” below"),
+        "settings.general.bg_capture_off" to ("○ 未开启" to "○ Off"),
+        "settings.general.bg_capture_open" to ("打开无障碍设置" to "Open accessibility settings"),
+        "settings.general.keep_alive" to ("保持后台运行" to "Keep running in background"),
+        "settings.general.battery" to ("忽略电池优化" to "Ignore battery optimization"),
+        "settings.general.battery_on" to ("● 已允许后台运行" to "● Allowed to run in background"),
+        "settings.general.battery_off" to ("○ 仍受电池优化限制" to "○ Still battery-optimized"),
+        "settings.general.battery_request" to ("请求忽略电池优化" to "Request exemption"),
+        "settings.general.launch_mgmt" to ("打开应用启动管理" to "Open app launch management"),
+        "settings.general.app_details" to ("应用详情" to "App info"),
+        "settings.general.keep_alive_steps" to ("荣耀 / 华为：手机管家 → 应用启动管理 → ClipboardX，关闭“自动管理”，打开“允许自启动”“允许关联启动”“允许后台活动”；再在最近任务里下拉 ClipboardX 卡片加锁。其他手机：在应用详情 → 电池里允许后台运行" to
+            "Honor / Huawei: Phone Manager → App launch → ClipboardX, turn off “Manage automatically”, then allow Auto-launch, Secondary launch and Run in background; then lock ClipboardX in Recents (swipe its card down). Other phones: App info → Battery → allow background activity"),
+        "toast.a11y_dropped" to ("后台捕获的无障碍服务被系统关闭了，请到设置 → 常规里重新开启" to "Background capture was turned off by the system; re-enable it in Settings → General"),
         "settings.general.tile_hint" to ("提示：在快捷设置面板添加 ClipboardX 磁贴，可一键记录（并同步）当前剪贴板" to
             "Tip: add the ClipboardX Quick Settings tile to capture (and sync) the clipboard in one tap"),
         "settings.appearance.theme_mode" to ("色彩模式" to "Color mode"),
@@ -187,8 +209,8 @@ object I18n {
         "settings.vault_privacy.autofill_on" to ("已启用" to "Enabled"),
         "settings.vault_privacy.autofill_open" to ("去设置" to "Open settings"),
         "settings.vault_privacy.blacklist_title" to ("忽略应用黑名单（包名）" to "Ignored apps (package names)"),
-        "settings.vault_privacy.blacklist_sub" to ("Android 不告诉应用剪贴板来自哪个应用，黑名单只对“分享到 ClipboardX”生效" to
-            "Android does not reveal which app filled the clipboard, so the list applies to content shared to ClipboardX"),
+        "settings.vault_privacy.blacklist_sub" to ("对“分享到 ClipboardX”和无障碍后台捕获生效（后台捕获能知道复制发生在哪个应用，黑名单应用里的复制不会读取剪贴板）；打开 App、磁贴、通知按钮记录时系统不告诉来源，黑名单无法生效" to
+            "Applies to content shared to ClipboardX and to accessibility background capture (which knows the app you copied in and won't even read the clipboard for listed apps). Captures on open / tile / notification can't tell the source app"),
         "settings.vault_privacy.blacklist_placeholder" to ("例如 com.x8bit.bitwarden" to "e.g. com.x8bit.bitwarden"),
         "settings.vault_privacy.add_btn" to ("添加" to "Add"),
         "settings.storage.total_usage" to ("本地存储占用" to "Local storage"),

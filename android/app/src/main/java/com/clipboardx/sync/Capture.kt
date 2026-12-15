@@ -7,8 +7,9 @@ import kotlinx.coroutines.withContext
 /**
  * Single entry point for putting clipboard content into history. Android 10+ only lets the
  * focused app read the clipboard, so callers are the foreground activity, the transparent
- * tile / notification activity, the share target, the bubble panel, and (Android 9 and older)
- * the background service's clip listener.
+ * tile / notification activity, the share target, the bubble panel, the accessibility-based
+ * background capture ([BackgroundCapture]) and (Android 9 and older) the background service's
+ * clip listener.
  */
 object Capture {
     sealed class Outcome {
@@ -23,11 +24,18 @@ object Capture {
     suspend fun captureClipboard(context: Context, sourceApp: String?, send: Boolean, onlyIfNew: Boolean = true): Outcome {
         val read = withContext(Dispatchers.Main) { runCatching { ClipboardHelper.readDetailed(context) }.getOrNull() }
             ?: return Outcome.Empty
-        if (read.sensitive && App.prefs.ignoreConfidential) return Outcome.Sensitive
-        // Our own sensitive writes (vault passwords) never enter history.
-        if (read.sensitive && read.label == ClipboardHelper.LABEL) return Outcome.Sensitive
-        return save(read.payload, sourceApp, send, onlyIfNew = onlyIfNew)
+        return saveRead(read, sourceApp, send, onlyIfNew = onlyIfNew)
     }
+
+    /** Applies the privacy filters to a clipboard read, then saves it like [save]. */
+    suspend fun saveRead(read: ClipRead, sourceApp: String?, send: Boolean, sourcePackage: String? = null, onlyIfNew: Boolean = true): Outcome {
+        if (isSensitive(read)) return Outcome.Sensitive
+        return save(read.payload, sourceApp, send, sourcePackage = sourcePackage, onlyIfNew = onlyIfNew)
+    }
+
+    /** IS_SENSITIVE clips are skipped when the user asked; our own sensitive writes (vault passwords) always are. */
+    fun isSensitive(read: ClipRead): Boolean =
+        (read.sensitive && App.prefs.ignoreConfidential) || (read.sensitive && read.label == ClipboardHelper.LABEL)
 
     /** Saves a payload from any source; optionally sends it to paired devices when new. */
     suspend fun save(payload: ClipPayload, sourceApp: String?, send: Boolean, sourcePackage: String? = null, onlyIfNew: Boolean = true): Outcome {
@@ -35,7 +43,7 @@ object Capture {
             return Outcome.Blacklisted
         }
         val id = withContext(Dispatchers.IO) {
-            App.history.ingest(payload, sourceApp, App.prefs.retention)
+            App.history.ingest(payload, sourceApp, App.prefs.retention, sourceAppId = sourcePackage)
         } ?: return Outcome.Skipped
         var sent: String? = null
         val prefs = App.prefs

@@ -11,6 +11,18 @@
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- 关于页：下载新版 APK 后交给系统安装 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 保持后台运行：请求忽略电池优化（用户在系统对话框里确认） -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!-- 历史里显示复制来源应用的名称（无障碍后台捕获、分享） -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <package android:name="com.hihonor.systemmanager" />
+        <package android:name="com.huawei.systemmanager" />
+    </queries>
 
     <application
         android:name=".App"
@@ -70,6 +82,15 @@
             android:taskAffinity=""
             android:theme="@style/Theme.ClipboardX.Transparent" />
 
+        <!-- 无障碍后台捕获的兜底读取页：不可见、无动画、不进最近任务，拿到焦点读一次剪贴板就关闭 -->
+        <activity
+            android:name=".ClipReadActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.ClipboardX.Invisible" />
+
         <!-- 自动填充：保险箱锁定时先验证身份 -->
         <activity
             android:name=".vault.AutofillAuthActivity"
@@ -94,6 +115,20 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Shows the user-enabled floating clipboard-history bubble over other apps." />
+        </service>
+
+        <!-- 后台捕获（无障碍，默认关闭）：只监听复制相关事件，不读取屏幕内容。只有系统持有 BIND_ACCESSIBILITY_SERVICE，所以 exported 无风险 -->
+        <service
+            android:name=".ClipCaptureAccessibilityService"
+            android:exported="true"
+            android:label="@string/a11y_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_capture" />
         </service>
 
         <service

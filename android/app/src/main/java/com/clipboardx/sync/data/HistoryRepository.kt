@@ -114,8 +114,15 @@ class HistoryRepository(private val context: Context, val db: ClipDatabase) {
     // ---------------- ingest ----------------
 
     /** Inserts a payload, or bumps the existing row with the same content hash. Returns the row id. */
-    suspend fun ingest(payload: ClipPayload, sourceApp: String?, policy: RetentionPolicy, now: Long = System.currentTimeMillis()): Long? {
-        val rec = buildRecord(payload, sourceApp, policy, now) ?: return null
+    suspend fun ingest(
+        payload: ClipPayload,
+        sourceApp: String?,
+        policy: RetentionPolicy,
+        now: Long = System.currentTimeMillis(),
+        sourceAppId: String? = null,
+    ): Long? {
+        val built = buildRecord(payload, sourceApp, policy, now) ?: return null
+        val rec = if (sourceAppId != null) built.copy(sourceAppId = sourceAppId) else built
         return upsert(rec)
     }
 

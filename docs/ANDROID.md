@@ -29,13 +29,13 @@ The code lives in `android/`:
 | Autofill “User → Tab → Pass → Enter” | 🔁 Substituted | Android Autofill service (`VaultAutofillService`). It fills username + password into other apps and browsers, asks to unlock first when the vault is locked, and offers to save new logins. Android cannot inject key presses into other apps. |
 | Restore clipboard after autofill | 🔁 Substituted | Autofill never touches the clipboard. For manual copies, the clipboard clears 45 s after a password copy. |
 | Ignore confidential clips | ✅ Implemented | Skips clips flagged `android.content.extra.IS_SENSITIVE` (what password managers set). |
-| App blacklist | ⚠️ Partial | Android does not tell an app which app filled the clipboard, so the blacklist (package names) applies to the share target, where the referrer is known. Defaults: Bitwarden, 1Password, KeePass2Android, KeePassDX, Enpass. |
+| App blacklist | ✅ Implemented | Package names; applies to the share target (referrer) and to accessibility background capture, which knows the app the copy happened in (`event.packageName`) and skips the clipboard read entirely for listed apps. Captures on open / tile / notification / bubble cannot know the source app. Defaults: Bitwarden, 1Password, KeePass2Android, KeePassDX, Enpass. |
 | Retention (max days / max items / max item size; favorites, pins, groups exempt) | ✅ Implemented | Same selection rule as `prune_retention`. Runs after each capture and on start. “Prune now” and “Clear all but favorites/pins” are in Storage. |
 | `.cbx` backup export / import | ✅ Implemented, byte-compatible | Same ZIP layout, manifest, serde JSON bundle, Argon2id (64 MiB, t=3, p=1) and XChaCha20-Poly1305 with the same AAD. Import merges by content hash, maps groups by name, keeps pins in order, and imports vault entries without (title, username) duplicates. Verified both ways by tests (see below). |
 | Theme mode (system/light/dark) and theme ids | ✅ Implemented | One Dark, Catppuccin Mocha, Minimal Light, Catppuccin Latte. Tokens copied from `theme.rs` and mapped to Material 3 colour schemes. |
 | Font scale | ✅ Implemented | Standard / Large / Larger / Huge (1.0 / 1.15 / 1.3 / 1.45). |
 | Locale zh-CN / en-US | ✅ Implemented | Follows the system by default. Strings are ported from `locales/*.yml`. |
-| Clipboard monitoring | 🔁 Substituted | Android 10+ blocks background clipboard reads. ClipboardX captures when the app gets focus, from the Quick Settings tile, from the notification's “Capture clipboard” button, from the share sheet, and when the floating bubble panel opens. On Android 8–9 the persistent service also records in the background. |
+| Clipboard monitoring | ✅ Implemented (opt-in, accessibility) | Android 10+ blocks background clipboard reads. With the opt-in **background capture** accessibility service on, copies made in other apps are recorded automatically (see below). Without it, ClipboardX captures when the app gets focus, from the Quick Settings tile, the notification's “Capture clipboard” button, the share sheet, and when the floating bubble panel opens. On Android 8–9 the persistent service also records in the background. |
 | Capsule / hotkey panel | 🔁 Substituted | Opt-in floating bubble (`SYSTEM_ALERT_WINDOW`). It is draggable, snaps to the screen edge, and opens a compact history panel over other apps; tapping a clip copies it. |
 | Pause monitoring hotkey | 🔁 Substituted | Turn off “Capture clipboard on open”. |
 | Multi-device sync | ✅ Implemented | Same relay protocol as v0.3.6 (text + images, pair code, WebSocket + ping). Received clips land in history with the sender's device name as the source. Clips sent while the phone was offline are caught up on reconnect. Not proxy-aware. |
@@ -44,6 +44,26 @@ The code lives in `android/`:
 | OCR | ❌ Omitted | Excluded by request. |
 | Input method / keyboard | ❌ Omitted | Excluded by request. |
 | Global hotkeys, direct paste into the previous window, tray icon, window vibrancy, launch at startup, popup position | ❌ Not possible on Android | No equivalent OS capability. The tile, the notification and the bubble cover quick access. |
+
+## Background capture (accessibility, v0.4.1)
+
+`ClipCaptureAccessibilityService` is an opt-in accessibility service. It exists only to notice that the user copied something in another app, so the copy reaches history (and the relay when paired with auto-send on) without opening ClipboardX.
+
+* **Events** (`res/xml/accessibility_capture.xml`): view clicked / long-clicked, text selection changed, notification state changed (toasts), announcements, and window state changed (to know the foreground app). `canRetrieveWindowContent="false"`: the service never reads the view tree or screen content.
+* **Triggers** (`CopyEventMatcher` in `android/core`): a click on a view whose text or content description is a copy label (“复制”, “拷贝”, “复制链接”, “Copy”, “Copy link”, …, short “复制xx” / “copy xx” actions) or a short “已复制 / 复制成功 / Copied” toast, announcement or popup is a strong trigger. A text selection collapsing after being non-empty outside an editable field is a weak trigger. Password fields are ignored. Event text is only compared in memory and never stored or logged.
+* **Debounce** (`CaptureDebouncer`): a burst (the click and its toast) collapses into one read 250 ms later, at most one read per 0.8 s for strong triggers and per 4 s for weak ones.
+* **Reading** on Android 10+: (1) `ClipboardManager` directly (works on some ROMs and on Android 9 and older); (2) a 1×1 transparent focusable `TYPE_ACCESSIBILITY_OVERLAY` window (no `SYSTEM_ALERT_WINDOW` needed; `FLAG_NOT_TOUCHABLE | FLAG_ALT_FOCUSABLE_IM`, so it never takes touches or the keyboard), read in `onWindowFocusChanged` (or after a 400 ms timeout) and removed immediately; (3) strong triggers only: the invisible, animation-less, excluded-from-recents `ClipReadActivity`, which reads on focus and finishes.
+* **Filtering** (`BackgroundCapture`): the source app is `event.packageName` (SystemUI / IME events fall back to the last foreground app); blacklisted apps are skipped before any read; reads equal to the last background capture or to the app's own last write (synced clips, copies from history; echo suppression via `last_fp`) are dropped (`CaptureDedup`); `IS_SENSITIVE` clips follow “Ignore sensitive clips”. Accepted reads go through `Capture.saveRead`, the same path as foreground capture: history (with the source app name and package), retention, and sending to paired devices when “auto-send” is on.
+* **Known costs**: on Android 12+ the system may show its “ClipboardX pasted from your clipboard” notice on each read. Copy buttons without text or content description (some Compose / game UIs) are not recognised unless the app shows a “copied” toast.
+* **Settings → General** shows the service state (running / enabled but not running / turned off by the system / off), opens system Accessibility settings, and explains what the permission is used for. MagicOS / EMUI often disable accessibility services when they kill the app; ClipboardX remembers that the service was on and shows a hint (also a toast on app open) when it disappears.
+* **Keep running in background**: requests the battery-optimization exemption (`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`) and opens Honor / Huawei app-launch management (`com.hihonor.systemmanager/…StartupNormalAppListActivity`, the Huawei equivalents, then 手机管家 itself, then the app details page; every attempt is wrapped because some builds guard these screens).
+
+### Honor / Huawei setup
+
+1. Settings → General → Background capture → **Open accessibility settings** → 已下载的服务 / Installed apps → **ClipboardX 后台捕获** → on.
+2. Settings → General → Keep running in background → **Request exemption** (allow).
+3. **Open app launch management** (手机管家 → 应用启动管理) → ClipboardX → turn off 自动管理, allow 自启动, 关联启动 and 后台活动.
+4. Open Recents and swipe the ClipboardX card down to lock it.
 
 ## Signing and updating
 
@@ -60,6 +80,8 @@ The code lives in `android/`:
 | Autofill service | Fill vault credentials into other apps | Only when you pick ClipboardX under Settings → Vault & Privacy → Autofill service (system settings) |
 | Biometrics / screen lock | Vault unlock | When the vault is opened under a prompt policy |
 | Install unknown apps | In-app updater | Only when you tap “Download & install” |
+| Accessibility service (“ClipboardX 后台捕获”) | Background capture of copies made in other apps | Only when you turn it on in system Accessibility settings (Settings → General → Background capture opens it). Off by default. |
+| Ignore battery optimizations | Keep the sync service and background capture alive | Only when you tap “Request exemption” under Settings → General → Keep running in background |
 
 ## Tests
 
@@ -67,4 +89,5 @@ The code lives in `android/`:
 * Cross-implementation `.cbx` fixtures live in `android/core/src/test/resources/cbx/`:
   * `desktop-*.cbx` are written by the Rust code (`cargo test -p clipboardx-core --test android_cbx_interop -- --ignored`) and imported by the Kotlin tests.
   * `android-*.cbx` are written by the Kotlin code (`./gradlew :core:test -Pcbx.writeFixtures=true`) and imported by the Rust test `imports_archives_written_by_android`, which runs in the Windows CI job.
-* Instrumented tests (`connectedDebugAndroidTest`, run on an API 30 emulator in the *Sync E2E* workflow) cover Room history (ingest, dedup, search, pins, retention, images, `.cbx` round-trip and the desktop fixture), the Keystore-backed vault, and the phone ↔ relay ↔ desktop sync end-to-end test.
+* `CopyDetectTest` (JVM) covers the copy-event matcher, the debouncer, capture dedup / echo suppression and source-app resolution for background capture.
+* Instrumented tests (`connectedDebugAndroidTest`, run on an API 30 emulator in the *Sync E2E* workflow) cover Room history (ingest, dedup, search, pins, retention, images, `.cbx` round-trip and the desktop fixture), the Keystore-backed vault, the background-capture declaration (service, permission, event types, no window content) and the transparent activity's clipboard read, and the phone ↔ relay ↔ desktop sync end-to-end test. Enabling the accessibility service itself is not automated.
