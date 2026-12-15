@@ -824,7 +824,14 @@ impl AppRuntime {
     }
 
     /// Consumes and translates global hotkey state transitions cleanly.
-    pub fn handle_hotkey_tick(&self) -> (Option<HotkeyEventKind>, TriggerOutcome) {
+    ///
+    /// `panel_visible` is what the shell actually shows right now (a summoned full panel, not
+    /// the capsule or a hover peek); the toggle reconciles with it so a stale flag can't turn
+    /// the first press into a no-op.
+    pub fn handle_hotkey_tick(
+        &self,
+        panel_visible: bool,
+    ) -> (Option<HotkeyEventKind>, TriggerOutcome) {
         let cfg = self.snapshot_config();
         self.retry_missing_hotkeys(&cfg);
         let ev = self
@@ -837,7 +844,11 @@ impl AppRuntime {
             self.trigger_sm
                 .lock()
                 .map(|mut sm| {
-                    sm.on_hotkey_pressed(cfg.hotkey_trigger_mode, std::time::Instant::now())
+                    sm.on_hotkey_pressed_observed(
+                        cfg.hotkey_trigger_mode,
+                        panel_visible,
+                        std::time::Instant::now(),
+                    )
                 })
                 .unwrap_or(TriggerOutcome::None)
         } else {

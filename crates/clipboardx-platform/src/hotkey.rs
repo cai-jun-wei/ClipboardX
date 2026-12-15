@@ -590,6 +590,13 @@ const fn can_fallback_to_windows_hook(parsed: &ParsedHotkey) -> bool {
 pub struct HotkeyTriggerStateMachine {
     visible: bool,
     pressed_at: Option<Instant>,
+    /// Last modifier tick that actually observed the hotkey modifier still held down.
+    ///
+    /// Hold length is measured up to this instant, never up to the tick that first sees the
+    /// release: that tick can land hundreds of milliseconds late when showing the panel blocks
+    /// the UI thread (cold window creation after startup, paged-out memory after idle), which
+    /// used to turn a quick tap into a "long hold" and hide the panel right after showing it.
+    last_held_at: Option<Instant>,
     hold_session_active: bool,
 }
 
@@ -611,6 +618,7 @@ impl HotkeyTriggerStateMachine {
         Self {
             visible: false,
             pressed_at: None,
+            last_held_at: None,
             hold_session_active: false,
         }
     }
@@ -623,17 +631,50 @@ impl HotkeyTriggerStateMachine {
         self.visible && self.hold_session_active
     }
 
+    /// Reconciles the toggle flag with what the shell actually shows before a press is handled.
+    ///
+    /// The panel can be hidden or collapsed to the capsule by paths that never reach
+    /// `mark_hidden` (hover-collapse, a hide racing an in-flight expand, a dropped window), and
+    /// can be opened by paths that never reach `mark_shown`. Acting on a stale flag made the
+    /// first hotkey press a silent no-op "hide", so a second press was needed to open the panel.
+    pub fn sync_visibility(&mut self, panel_visible: bool) {
+        if self.visible == panel_visible {
+            return;
+        }
+        if panel_visible {
+            self.visible = true;
+            self.pressed_at = None;
+            self.last_held_at = None;
+            self.hold_session_active = false;
+        } else {
+            self.mark_hidden();
+        }
+    }
+
+    /// Handles a toggle press after reconciling with the shell's real panel visibility.
+    pub fn on_hotkey_pressed_observed(
+        &mut self,
+        mode: HotkeyTriggerMode,
+        panel_visible: bool,
+        now: Instant,
+    ) -> TriggerOutcome {
+        self.sync_visibility(panel_visible);
+        self.on_hotkey_pressed(mode, now)
+    }
+
     /// Handles global hotkey press according to the configured trigger mode.
     pub fn on_hotkey_pressed(&mut self, mode: HotkeyTriggerMode, now: Instant) -> TriggerOutcome {
         if self.visible {
             self.visible = false;
             self.pressed_at = None;
+            self.last_held_at = None;
             self.hold_session_active = false;
             return TriggerOutcome::Hide;
         }
 
         self.visible = true;
         self.pressed_at = Some(now);
+        self.last_held_at = None;
         self.hold_session_active = matches!(
             mode,
             HotkeyTriggerMode::HoldToPeek | HotkeyTriggerMode::SmartHybrid
@@ -655,6 +696,7 @@ impl HotkeyTriggerStateMachine {
         }
 
         if modifier_still_held {
+            self.last_held_at = Some(now);
             return TriggerOutcome::None;
         }
 
@@ -667,14 +709,21 @@ impl HotkeyTriggerStateMachine {
                 self.visible = false;
                 self.hold_session_active = false;
                 self.pressed_at = None;
+                self.last_held_at = None;
                 TriggerOutcome::Hide
             }
             HotkeyTriggerMode::SmartHybrid => {
-                let held_ms = self
-                    .pressed_at
-                    .map(|t| now.saturating_duration_since(t).as_millis() as u64)
-                    .unwrap_or(0);
+                // Only time the modifier was *seen* held counts as holding. If no tick saw it
+                // held (the release happened while the UI thread was busy showing the panel),
+                // the press was a tap. Errs towards keeping the panel open by < one tick.
+                let held_ms = match (self.pressed_at, self.last_held_at) {
+                    (Some(pressed), Some(held)) => {
+                        held.saturating_duration_since(pressed).as_millis() as u64
+                    }
+                    _ => 0,
+                };
                 self.hold_session_active = false;
+                self.last_held_at = None;
                 if held_ms >= hold_threshold_ms {
                     // Long hold: hide immediately upon release.
                     self.visible = false;
@@ -692,6 +741,7 @@ impl HotkeyTriggerStateMachine {
     pub fn mark_hidden(&mut self) {
         self.visible = false;
         self.pressed_at = None;
+        self.last_held_at = None;
         self.hold_session_active = false;
     }
 
@@ -1269,6 +1319,216 @@ mod tests {
             TriggerOutcome::Hide
         );
         assert!(!sm.is_visible());
+    }
+
+    const HYBRID: HotkeyTriggerMode = HotkeyTriggerMode::SmartHybrid;
+    const THRESHOLD_MS: u64 = 260;
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    #[test]
+    fn quick_tap_survives_slow_panel_show() {
+        // First press after startup / idle: showing the panel blocks the UI thread for 450ms,
+        // the user released Alt after ~120ms, and the first modifier tick only runs at 450ms.
+        let mut sm = HotkeyTriggerStateMachine::new();
+        let t0 = Instant::now();
+        assert_eq!(sm.on_hotkey_pressed(HYBRID, t0), TriggerOutcome::Show);
+        assert!(sm.needs_modifier_polling());
+        assert_eq!(
+            sm.on_modifier_tick(HYBRID, false, THRESHOLD_MS, t0 + ms(450)),
+            TriggerOutcome::None,
+            "a tap whose release was only noticed late must not be treated as a long hold"
+        );
+        assert!(sm.is_visible());
+        assert!(!sm.needs_modifier_polling());
+    }
+
+    #[test]
+    fn quick_tap_with_late_release_tick_after_short_observed_hold_stays_open() {
+        // Modifier seen held at 30ms and 60ms, then the UI thread stalls and the release is
+        // only observed at 500ms: the hold that was actually seen (60ms) decides.
+        let mut sm = HotkeyTriggerStateMachine::new();
+        let t0 = Instant::now();
+        sm.on_hotkey_pressed(HYBRID, t0);
+        assert_eq!(
+            sm.on_modifier_tick(HYBRID, true, THRESHOLD_MS, t0 + ms(30)),
+            TriggerOutcome::None
+        );
+        assert_eq!(
+            sm.on_modifier_tick(HYBRID, true, THRESHOLD_MS, t0 + ms(60)),
+            TriggerOutcome::None
+        );
+        assert_eq!(
+            sm.on_modifier_tick(HYBRID, false, THRESHOLD_MS, t0 + ms(500)),
+            TriggerOutcome::None
+        );
+        assert!(sm.is_visible());
+    }
+
+    #[test]
+    fn observed_long_hold_still_peeks_and_hides_on_release() {
+        let mut sm = HotkeyTriggerStateMachine::new();
+        let t0 = Instant::now();
+        sm.on_hotkey_pressed(HYBRID, t0);
+        for at in [32, 64, 96, 128, 160, 192, 224, 256, 288] {
+            assert_eq!(
+                sm.on_modifier_tick(HYBRID, true, THRESHOLD_MS, t0 + ms(at)),
+                TriggerOutcome::None
+            );
+        }
+        assert_eq!(
+            sm.on_modifier_tick(HYBRID, false, THRESHOLD_MS, t0 + ms(320)),
+            TriggerOutcome::Hide
+        );
+        assert!(!sm.is_visible());
+        // The next press opens the panel again on the first try.
+        assert_eq!(
+            sm.on_hotkey_pressed(HYBRID, t0 + ms(1000)),
+            TriggerOutcome::Show
+        );
+    }
+
+    #[test]
+    fn hold_exactly_at_threshold_counts_as_hold() {
+        let mut sm = HotkeyTriggerStateMachine::new();
+        let t0 = Instant::now();
+        sm.on_hotkey_pressed(HYBRID, t0);
+        sm.on_modifier_tick(HYBRID, true, THRESHOLD_MS, t0 + ms(THRESHOLD_MS));
+        assert_eq!(
+            sm.on_modifier_tick(HYBRID, false, THRESHOLD_MS, t0 + ms(THRESHOLD_MS + 32)),
+            TriggerOutcome::Hide
+        );
+    }
+
+    #[test]
+    fn hold_to_peek_hides_on_release_regardless_of_timing() {
+        let mut sm = HotkeyTriggerStateMachine::new();
+        let t0 = Instant::now();
+        assert_eq!(
+            sm.on_hotkey_pressed(HotkeyTriggerMode::HoldToPeek, t0),
+            TriggerOutcome::Show
+        );
+        assert_eq!(
+            sm.on_modifier_tick(
+                HotkeyTriggerMode::HoldToPeek,
+                false,
+                THRESHOLD_MS,
+                t0 + ms(40)
+            ),
+            TriggerOutcome::Hide
+        );
+        assert!(!sm.is_visible());
+    }
+
+    #[test]
+    fn stale_visible_flag_after_capsule_collapse_reproduces_double_press() {
+        // Panel opened by hotkey (tap), then collapsed to the capsule by a path that never
+        // called `mark_hidden` (e.g. blur/hover collapse inside the workspace view).
+        let mut sm = HotkeyTriggerStateMachine::new();
+        let t0 = Instant::now();
+        sm.on_hotkey_pressed(HYBRID, t0);
+        sm.on_modifier_tick(HYBRID, false, THRESHOLD_MS, t0 + ms(80));
+        assert!(sm.is_visible());
+
+        // Old behaviour: acting on the stale flag "hides" an already hidden panel.
+        let mut stale = sm.clone();
+        assert_eq!(
+            stale.on_hotkey_pressed(HYBRID, t0 + ms(5000)),
+            TriggerOutcome::Hide
+        );
+
+        // Fixed behaviour: reconciling with the real (collapsed) state shows on the first press.
+        assert_eq!(
+            sm.on_hotkey_pressed_observed(HYBRID, false, t0 + ms(5000)),
+            TriggerOutcome::Show
+        );
+        assert!(sm.is_visible());
+        assert!(sm.needs_modifier_polling());
+    }
+
+    #[test]
+    fn stale_visible_flag_after_blur_hide_shows_on_first_press_in_every_mode() {
+        for mode in [
+            HotkeyTriggerMode::Toggle,
+            HotkeyTriggerMode::HoldToPeek,
+            HotkeyTriggerMode::SmartHybrid,
+        ] {
+            let mut sm = HotkeyTriggerStateMachine::new();
+            sm.mark_shown(); // opened by tray / capsule click / startup
+            // ...then hidden by focus loss without the flag being cleared.
+            assert_eq!(
+                sm.on_hotkey_pressed_observed(mode, false, Instant::now()),
+                TriggerOutcome::Show,
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hidden_flag_while_panel_is_open_hides_on_first_press() {
+        // Panel ended up open without `mark_shown` (e.g. a hide raced an in-flight expand):
+        // the press must close it instead of re-showing it.
+        let mut sm = HotkeyTriggerStateMachine::new();
+        assert!(!sm.is_visible());
+        assert_eq!(
+            sm.on_hotkey_pressed_observed(HYBRID, true, Instant::now()),
+            TriggerOutcome::Hide
+        );
+        assert!(!sm.is_visible());
+    }
+
+    #[test]
+    fn sync_visibility_is_a_no_op_when_in_sync() {
+        let mut sm = HotkeyTriggerStateMachine::new();
+        let t0 = Instant::now();
+        sm.on_hotkey_pressed(HYBRID, t0);
+        sm.sync_visibility(true);
+        // The in-flight hold session is untouched.
+        assert!(sm.needs_modifier_polling());
+        sm.on_modifier_tick(HYBRID, true, THRESHOLD_MS, t0 + ms(300));
+        assert_eq!(
+            sm.on_modifier_tick(HYBRID, false, THRESHOLD_MS, t0 + ms(330)),
+            TriggerOutcome::Hide
+        );
+        sm.sync_visibility(false);
+        assert!(!sm.is_visible());
+    }
+
+    #[test]
+    fn rapid_tap_tap_toggles_open_then_closed() {
+        let mut sm = HotkeyTriggerStateMachine::new();
+        let t0 = Instant::now();
+        assert_eq!(
+            sm.on_hotkey_pressed_observed(HYBRID, false, t0),
+            TriggerOutcome::Show
+        );
+        sm.on_modifier_tick(HYBRID, false, THRESHOLD_MS, t0 + ms(60));
+        assert_eq!(
+            sm.on_hotkey_pressed_observed(HYBRID, true, t0 + ms(200)),
+            TriggerOutcome::Hide
+        );
+        assert_eq!(
+            sm.on_hotkey_pressed_observed(HYBRID, false, t0 + ms(400)),
+            TriggerOutcome::Show
+        );
+    }
+
+    #[test]
+    fn stale_hold_timestamp_does_not_leak_into_next_press() {
+        let mut sm = HotkeyTriggerStateMachine::new();
+        let t0 = Instant::now();
+        sm.on_hotkey_pressed(HYBRID, t0);
+        sm.on_modifier_tick(HYBRID, true, THRESHOLD_MS, t0 + ms(100));
+        sm.mark_hidden(); // Esc while still holding
+        let t1 = t0 + ms(2000);
+        sm.on_hotkey_pressed(HYBRID, t1);
+        assert_eq!(
+            sm.on_modifier_tick(HYBRID, false, THRESHOLD_MS, t1 + ms(600)),
+            TriggerOutcome::None
+        );
+        assert!(sm.is_visible());
     }
 
     #[test]

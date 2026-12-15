@@ -704,6 +704,18 @@ impl AppWorkspaceView {
         !self.is_on_settings() && self.history.read(cx).is_editing_inline_form()
     }
 
+    /// `true` while the full panel is (or is about to be) on screen as a summoned panel: not the
+    /// mini-capsule, not collapsing into it, and not a transient hover peek from the capsule.
+    /// The hotkey toggle reconciles against this instead of trusting its own flag.
+    pub fn is_summoned_full_panel(&self) -> bool {
+        if self.hover_expanded_panel {
+            return false;
+        }
+        let closing = self.shell_morph.is_some_and(|m| m.is_closing_to_idle());
+        let expanding = self.pending_stage_transition;
+        (self.stage == FloatingStage::FullPanel || expanding) && !closing
+    }
+
     pub fn is_morphing_or_locked(&self) -> bool {
         self.shell_morph.is_some()
             || self.locked_shell_rect.is_some()
@@ -3462,7 +3474,11 @@ impl ShellController {
         self.poll_focus_and_docking(cx);
 
         let cfg = self.runtime.snapshot_config();
-        let (hk_event, toggle_outcome) = self.runtime.handle_hotkey_tick();
+        let panel_visible = self
+            .active_window
+            .as_ref()
+            .is_some_and(|(_, view)| view.read(cx).is_summoned_full_panel());
+        let (hk_event, toggle_outcome) = self.runtime.handle_hotkey_tick(panel_visible);
 
         if let Some(ev) = hk_event {
             match ev {

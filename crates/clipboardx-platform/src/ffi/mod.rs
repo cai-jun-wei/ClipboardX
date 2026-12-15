@@ -2323,7 +2323,43 @@ mod windows_impl {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
                 );
             }
-            let _ = SetForegroundWindow(hwnd);
+        }
+        force_foreground(hwnd);
+    }
+
+    /// Requests foreground activation for one of our own top-level windows, falling back to a
+    /// short `AttachThreadInput` hand-off with the current foreground thread when Windows'
+    /// foreground lock refuses a plain `SetForegroundWindow` (e.g. the first summon after
+    /// startup or idle while another app holds focus). Without it the panel is drawn on top but
+    /// never receives keyboard focus, so typing goes elsewhere and the next blur check hides it.
+    ///
+    /// The attachment is undone before returning. It is skipped when the foreground window is
+    /// ours or belongs to a thread we can't attach to (elevated windows, UIPI): there is nothing
+    /// safe left to try, and the shell keeps such an unfocused panel open until a click outside.
+    fn force_foreground(hwnd: HWND) {
+        use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+        use windows::Win32::UI::WindowsAndMessaging::BringWindowToTop;
+
+        // SAFETY: `hwnd` is our own validated top-level window; these calls only change z-order
+        // and activation, and every `AttachThreadInput(.., true)` is paired with a detach.
+        unsafe {
+            if SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd {
+                return;
+            }
+            let fg = GetForegroundWindow();
+            if fg.0.is_null() || fg == hwnd {
+                return;
+            }
+            let fg_thread = GetWindowThreadProcessId(fg, None);
+            let own_thread = GetCurrentThreadId();
+            if fg_thread == 0 || fg_thread == own_thread {
+                return;
+            }
+            if AttachThreadInput(own_thread, fg_thread, true).as_bool() {
+                let _ = BringWindowToTop(hwnd);
+                let _ = SetForegroundWindow(hwnd);
+                let _ = AttachThreadInput(own_thread, fg_thread, false);
+            }
         }
     }
 
