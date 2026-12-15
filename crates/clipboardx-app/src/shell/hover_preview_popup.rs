@@ -16,7 +16,7 @@ use rust_i18n::t;
 
 use crate::history::preview::{
     PreparedPreview, compute_color_formats, format_clip_time, format_unix_timestamp,
-    parse_url_parts, tokens_to_highlights,
+    line_number_gutter_width, parse_url_parts, tokens_to_highlights,
 };
 use crate::shell::WINDOW_SHADOW_MARGIN;
 use crate::state::AppRuntime;
@@ -1300,7 +1300,10 @@ impl HoverPreviewPopupView {
                 SmartSubtype::Json | SmartSubtype::Code => {
                     let visible = prep.code_visible.clone();
                     let line_numbers = prep.code_line_numbers.clone();
-                    let gutter_w = prep.code_gutter_width;
+                    let gutter_w = line_number_gutter_width(
+                        prep.code_visible_line_count,
+                        f32::from(crate::theme::fs(9.5)),
+                    );
                     let highlights = tokens_to_highlights(&prep.code_tokens, palette);
 
                     div()
@@ -1318,6 +1321,7 @@ impl HoverPreviewPopupView {
                             div()
                                 .w(px(gutter_w))
                                 .flex_shrink_0()
+                                .whitespace_nowrap()
                                 .font_family(mono_font_family())
                                 .text_size(crate::theme::fs(9.5))
                                 .line_height(crate::theme::fs(15.5))

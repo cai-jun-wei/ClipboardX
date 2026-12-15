@@ -10,6 +10,7 @@ pub mod archive;
 pub mod config;
 pub mod image_export;
 pub mod inspector;
+pub mod json_fold;
 pub mod paths;
 pub mod pinyin_index;
 pub mod search;

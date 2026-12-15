@@ -1,12 +1,13 @@
 pub mod preview;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clipboardx_core::inspector::parse_data_image_uri;
+use clipboardx_core::json_fold::{FoldCommand, apply_fold_command};
 use clipboardx_model::{
     ClipItem, ClipItemId, ClipKind, ClipSummary, ClipboardPayload, FilterTab, Group, GroupId,
     LayoutSpec, PinMove, PlatformBridge, SmartSubtype, VaultEntry, VaultEntryId, VaultUnlockPolicy,
@@ -167,6 +168,9 @@ pub struct HistoryPanel {
     /// Current OCR box height under image previews (logical px), dragged by the splitter.
     ocr_pane_height: f32,
     ocr_pane_save_task: Option<Task<()>>,
+    /// Collapsed JSON blocks per clip (start lines), keyed with the content fingerprint they were
+    /// made for. In memory only; copy and paste always use the full text.
+    json_folds: HashMap<ClipItemId, (u64, BTreeSet<usize>)>,
 }
 
 /// Resolution state of the selected image clip's on-disk path.
@@ -299,6 +303,7 @@ impl HistoryPanel {
             image_path_task: None,
             ocr_pane_height: LayoutSpec::ocr_pane_height_from_setting(cfg.ocr_pane_height),
             ocr_pane_save_task: None,
+            json_folds: HashMap::new(),
         };
         panel.refresh_items(cx);
         panel
@@ -3365,6 +3370,7 @@ impl HistoryPanel {
         let weak_scale = cx.weak_entity();
         let weak_split = cx.weak_entity();
         let weak_split_reset = cx.weak_entity();
+        let weak_fold = cx.weak_entity();
 
         let group_name = self.selected_item.as_ref().and_then(|item| {
             item.summary.group_id.and_then(|gid| {
@@ -3441,6 +3447,12 @@ impl HistoryPanel {
             }),
             on_ocr_split_reset: Rc::new(move |cx| {
                 let _ = weak_split_reset.update(cx, |p, cx| p.reset_ocr_pane_height(cx));
+            }),
+            on_json_fold: Rc::new(move |id, cmd, cx| {
+                if was_blind_drag_consumed() {
+                    return;
+                }
+                let _ = weak_fold.update(cx, |p, cx| p.apply_json_fold(id, cmd, cx));
             }),
             on_run_ocr: Rc::new(move |id| {
                 if was_blind_drag_consumed() {
@@ -3523,10 +3535,43 @@ impl HistoryPanel {
                     _ => ImagePathView::Pending,
                 },
                 ocr_pane_height: self.ocr_pane_height,
+                json_folded: self.current_json_folds(),
             },
             palette,
             &callbacks,
         )
+    }
+
+    /// Fold state of the selected clip, if it was made for the clip's current text.
+    fn current_json_folds(&self) -> Option<&BTreeSet<usize>> {
+        let prep = self.prepared_preview.as_ref()?;
+        let view = prep.json_fold.as_ref()?;
+        self.json_folds
+            .get(&prep.item_id)
+            .filter(|(fingerprint, _)| *fingerprint == view.fingerprint)
+            .map(|(_, folded)| folded)
+    }
+
+    /// Applies a chevron / header fold action to the clip's in-memory fold state.
+    fn apply_json_fold(&mut self, id: ClipItemId, cmd: FoldCommand, cx: &mut Context<'_, Self>) {
+        let view = self
+            .prepared_preview
+            .as_ref()
+            .filter(|p| p.item_id == id)
+            .or_else(|| self.item_cache.get(&id).map(|(_, p)| p))
+            .and_then(|p| p.json_fold.clone());
+        let Some(view) = view else {
+            return;
+        };
+        let entry = self
+            .json_folds
+            .entry(id)
+            .or_insert_with(|| (view.fingerprint, BTreeSet::new()));
+        if entry.0 != view.fingerprint {
+            *entry = (view.fingerprint, BTreeSet::new());
+        }
+        apply_fold_command(&view.map, &mut entry.1, cmd);
+        cx.notify();
     }
 
     /// Renders the unified note (alias) and group management card in the right pane.

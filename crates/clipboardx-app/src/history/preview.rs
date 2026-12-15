@@ -1,9 +1,14 @@
+use std::collections::BTreeSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use clipboardx_core::inspector::strip_tracking_params;
+use clipboardx_core::json_fold::{
+    FoldCommand, FoldKind, FoldMap, VisibleLine, line_byte_ranges, visible_lines,
+};
 use clipboardx_core::service::format_bytes;
 use clipboardx_model::{ClipItem, ClipItemId, ClipKind, RgbHex, SmartSubtype};
 use gpui_kit::assets::IconName;
@@ -27,6 +32,7 @@ pub type StringAction = Rc<dyn Fn(String)>;
 pub type SnippetCopyAction = Rc<dyn Fn(SharedString, String, &mut App)>;
 pub type SaveImageAction = Rc<dyn Fn(ClipItemId, &mut App)>;
 pub type OcrSplitDragAction = Rc<dyn Fn(&DragMoveEvent<OcrSplitDrag>, &mut Window, &mut App)>;
+pub type JsonFoldAction = Rc<dyn Fn(ClipItemId, FoldCommand, &mut App)>;
 
 /// Height of the drag handle between the image well and the OCR box.
 pub const OCR_SPLIT_HANDLE_HEIGHT: f32 = 10.0;
@@ -101,6 +107,7 @@ pub struct PreviewCallbacks {
     pub on_run_ocr: Rc<dyn Fn(ClipItemId)>,
     pub on_ocr_split_drag: OcrSplitDragAction,
     pub on_ocr_split_reset: AppAction,
+    pub on_json_fold: JsonFoldAction,
     pub on_toggle_favorite: Rc<dyn Fn(ClipItemId)>,
     pub on_edit_alias: WindowAction,
     pub on_edit_group: WindowAction,
@@ -142,7 +149,10 @@ pub struct PreparedPreview {
     pub code_tokens: Vec<(Range<usize>, SyntaxTokenKind)>,
     pub code_total_lines: usize,
     pub code_line_numbers: String,
-    pub code_gutter_width: f32,
+    /// Line count of `code_visible`, which sizes its line-number gutter.
+    pub code_visible_line_count: usize,
+    /// Fold ranges of pretty-printed JSON; `None` for code, raw or invalid JSON.
+    pub json_fold: Option<Arc<JsonFoldView>>,
     pub plain_truncated: String,
     pub base64_decoded_full: Option<String>,
     pub base64_decoded_truncated: String,
@@ -191,7 +201,8 @@ impl PreparedPreview {
             code_tokens: Vec::new(),
             code_total_lines: 1,
             code_line_numbers: String::new(),
-            code_gutter_width: 18.0,
+            code_visible_line_count: 1,
+            json_fold: None,
             plain_truncated: String::new(),
             base64_decoded_full: None,
             base64_decoded_truncated: String::new(),
@@ -256,16 +267,21 @@ impl PreparedPreview {
                 }
                 SmartSubtype::Json | SmartSubtype::Code => {
                     let is_json = item.summary.subtype == SmartSubtype::Json;
-                    let formatted = if is_json && item.full_text.len() <= 64 * 1024 {
+                    let pretty = if is_json && item.full_text.len() <= 64 * 1024 {
                         serde_json::from_str::<serde_json::Value>(item.full_text.trim())
                             .and_then(|v| serde_json::to_string_pretty(&v))
-                            .unwrap_or_else(|_| item.full_text.clone())
+                            .ok()
                     } else {
-                        item.full_text.clone()
+                        None
                     };
+                    let formatted_ok = pretty.is_some();
+                    let formatted = pretty.unwrap_or_else(|| item.full_text.clone());
+                    if formatted_ok {
+                        prep.json_fold = JsonFoldView::build(&formatted).map(Arc::new);
+                    }
                     let visible = truncate_preview_block(&formatted, 400, 32_000);
                     let vis_lines = visible.lines().count().max(1);
-                    prep.code_gutter_width = line_number_gutter_width(vis_lines);
+                    prep.code_visible_line_count = vis_lines;
                     prep.code_line_numbers = (1..=vis_lines)
                         .map(|n| n.to_string())
                         .collect::<Vec<_>>()
@@ -284,15 +300,74 @@ impl PreparedPreview {
     }
 }
 
-pub(crate) fn line_number_gutter_width(max_line: usize) -> f32 {
-    if max_line >= 10_000 {
-        38.0
-    } else if max_line >= 1_000 {
-        31.0
-    } else if max_line >= 100 {
-        24.0
-    } else {
-        18.0
+/// Advance of one Fira Code glyph as a fraction of the font size (1200 / 1950 units, rounded up).
+const MONO_ADVANCE_EM: f32 = 0.62;
+
+/// Width of a line-number column whose largest number is `max_line`, at `font_px` (already
+/// scaled by the user's text scale): one mono cell per digit plus slack, so `10`–`99` never clip.
+pub(crate) fn line_number_gutter_width(max_line: usize, font_px: f32) -> f32 {
+    let digits = max_line.max(1).ilog10() as f32 + 1.0;
+    ((digits * font_px * MONO_ADVANCE_EM + 4.0) * 2.0).ceil() / 2.0
+}
+
+/// Width of the fold chevron cell beside the line numbers.
+pub(crate) fn fold_chevron_width(font_px: f32) -> f32 {
+    (font_px * 1.3 * 2.0).ceil() / 2.0
+}
+
+/// Rows of folded JSON drawn at most; the rest is summarized so huge clips stay responsive.
+const MAX_FOLD_ROWS: usize = 400;
+
+/// Pretty JSON prepared for foldable rendering: fold ranges, per-line byte ranges, and the
+/// lexical tokens of the whole text, all computed once per clip.
+pub struct JsonFoldView {
+    pub map: FoldMap,
+    pub lines: Vec<Range<usize>>,
+    pub tokens: Vec<(Range<usize>, SyntaxTokenKind)>,
+    /// Content fingerprint, so fold state kept for a clip is dropped once its text changes.
+    pub fingerprint: u64,
+}
+
+impl JsonFoldView {
+    /// `None` when the text has nothing foldable (or is not balanced JSON).
+    pub fn build(formatted: &str) -> Option<Self> {
+        let map = FoldMap::build(formatted);
+        if map.is_empty() {
+            return None;
+        }
+        let mut hasher = DefaultHasher::new();
+        formatted.hash(&mut hasher);
+        Some(Self {
+            map,
+            lines: line_byte_ranges(formatted),
+            tokens: tokenize_syntax(formatted, true),
+            fingerprint: hasher.finish(),
+        })
+    }
+
+    /// Tokens of line `idx`, shifted to start at the line's first byte.
+    fn line_highlights(&self, idx: usize) -> Vec<(Range<usize>, SyntaxTokenKind)> {
+        let Some(line) = self.lines.get(idx) else {
+            return Vec::new();
+        };
+        let first = self.tokens.partition_point(|(r, _)| r.end <= line.start);
+        self.tokens[first..]
+            .iter()
+            .take_while(|(r, _)| r.start < line.end)
+            .filter_map(|(r, kind)| {
+                let start = r.start.max(line.start) - line.start;
+                let end = r.end.min(line.end) - line.start;
+                (start < end).then_some((start..end, *kind))
+            })
+            .collect()
+    }
+}
+
+/// Dimmed count shown after a collapsed block, e.g. `13 keys` / `5 items`.
+pub(crate) fn fold_summary(kind: FoldKind, children: usize) -> String {
+    match kind {
+        FoldKind::Object => t!("preview.fold_keys", count = children).to_string(),
+        FoldKind::Array => t!("preview.fold_items", count = children).to_string(),
     }
 }
 
@@ -310,6 +385,8 @@ pub struct PreviewRenderProps<'a> {
     pub search_query: &'a str,
     pub image_path: ImagePathView<'a>,
     pub ocr_pane_height: f32,
+    /// Collapsed JSON block start lines of this clip (view state only, never copied).
+    pub json_folded: Option<&'a BTreeSet<usize>>,
 }
 
 /// Renders the right-side preview surface (`bg/surface`, radius `12px`,
@@ -400,6 +477,7 @@ pub fn render_preview_card(
         props.search_query,
         props.image_path,
         props.ocr_pane_height,
+        props.json_folded,
         palette,
         callbacks,
     );
@@ -434,6 +512,7 @@ fn render_main_section(
     search_query: &str,
     image_path: ImagePathView<'_>,
     ocr_pane_height: f32,
+    json_folded: Option<&BTreeSet<usize>>,
     palette: &ThemePalette,
     callbacks: &PreviewCallbacks,
 ) -> AnyElement {
@@ -489,7 +568,9 @@ fn render_main_section(
                 palette,
                 &callbacks.on_copy_snippet,
             ),
-            SmartSubtype::Json | SmartSubtype::Code => render_code_main(item, prep, palette),
+            SmartSubtype::Json | SmartSubtype::Code => {
+                render_code_main(item, prep, json_folded, palette, callbacks)
+            }
             SmartSubtype::Plain => {
                 render_plain_text_main(item, prep, copied_badge, search_query, palette, callbacks)
             }
@@ -1939,7 +2020,13 @@ fn render_base64_main(
         .into_any_element()
 }
 
-fn render_code_main(item: &ClipItem, prep: &PreparedPreview, palette: &ThemePalette) -> AnyElement {
+fn render_code_main(
+    item: &ClipItem,
+    prep: &PreparedPreview,
+    json_folded: Option<&BTreeSet<usize>>,
+    palette: &ThemePalette,
+    callbacks: &PreviewCallbacks,
+) -> AnyElement {
     let lang = item
         .summary
         .detected_lang
@@ -1947,10 +2034,6 @@ fn render_code_main(item: &ClipItem, prep: &PreparedPreview, palette: &ThemePale
         .unwrap_or("code")
         .to_uppercase();
     let is_json = item.summary.subtype == SmartSubtype::Json;
-    let visible = prep.code_visible.clone();
-    let line_numbers = prep.code_line_numbers.clone();
-    let gutter_w = prep.code_gutter_width;
-    let highlights = tokens_to_highlights(&prep.code_tokens, palette);
     let badge_text = if is_json {
         "JSON · UTF-8".to_owned()
     } else {
@@ -1962,47 +2045,24 @@ fn render_code_main(item: &ClipItem, prep: &PreparedPreview, palette: &ThemePale
         format!("{} 行 · {} 字符", prep.code_total_lines, prep.char_count)
     };
 
+    let body = match prep.json_fold.as_ref() {
+        Some(view) => render_json_fold_rows(
+            item.summary.id,
+            &prep.code_formatted,
+            view,
+            json_folded,
+            palette,
+            &callbacks.on_json_fold,
+        ),
+        None => render_code_block(prep, palette),
+    };
+
     div()
         .size_full()
         .flex()
         .flex_col()
         .gap(px(7.0))
-        .child(
-            div()
-                .id("preview-code-scroll")
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .rounded(px(9.0))
-                .bg(palette.bg_code)
-                .px(px(10.0))
-                .py(px(9.0))
-                .overflow_y_scroll()
-                .flex()
-                .items_start()
-                .gap(px(9.0))
-                .child(
-                    div()
-                        .w(px(gutter_w))
-                        .flex_shrink_0()
-                        .font_family(mono_font_family())
-                        .text_size(crate::theme::fs(10.0))
-                        .line_height(crate::theme::fs(16.0))
-                        .text_color(palette.text_muted)
-                        .text_right()
-                        .child(line_numbers),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .font_family(mono_font_family())
-                        .text_size(crate::theme::fs(11.0))
-                        .line_height(crate::theme::fs(16.0))
-                        .text_color(palette.text_primary)
-                        .child(StyledText::new(visible).with_highlights(highlights)),
-                ),
-        )
+        .child(body)
         .child(
             div()
                 .w_full()
@@ -2040,6 +2100,238 @@ fn render_code_main(item: &ClipItem, prep: &PreparedPreview, palette: &ThemePale
                         .child(footer_hint),
                 ),
         )
+        .into_any_element()
+}
+
+/// Non-foldable code: one gutter text block beside one highlighted text block.
+fn render_code_block(prep: &PreparedPreview, palette: &ThemePalette) -> AnyElement {
+    let gutter_w = line_number_gutter_width(
+        prep.code_visible_line_count,
+        f32::from(crate::theme::fs(10.0)),
+    );
+    let highlights = tokens_to_highlights(&prep.code_tokens, palette);
+    div()
+        .id("preview-code-scroll")
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .rounded(px(9.0))
+        .bg(palette.bg_code)
+        .px(px(10.0))
+        .py(px(9.0))
+        .overflow_y_scroll()
+        .flex()
+        .items_start()
+        .gap(px(9.0))
+        .child(
+            div()
+                .w(px(gutter_w))
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .font_family(mono_font_family())
+                .text_size(crate::theme::fs(10.0))
+                .line_height(crate::theme::fs(16.0))
+                .text_color(palette.text_muted)
+                .text_right()
+                .child(prep.code_line_numbers.clone()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .font_family(mono_font_family())
+                .text_size(crate::theme::fs(11.0))
+                .line_height(crate::theme::fs(16.0))
+                .text_color(palette.text_primary)
+                .child(StyledText::new(prep.code_visible.clone()).with_highlights(highlights)),
+        )
+        .into_any_element()
+}
+
+/// Foldable JSON: one row per visible line with its original number, a chevron on lines that open
+/// a multi-line block, and collapsed blocks drawn as `{…}` plus a dimmed key/item count.
+fn render_json_fold_rows(
+    item_id: ClipItemId,
+    text: &str,
+    view: &JsonFoldView,
+    folded: Option<&BTreeSet<usize>>,
+    palette: &ThemePalette,
+    on_fold: &JsonFoldAction,
+) -> AnyElement {
+    let empty = BTreeSet::new();
+    let folded = folded.unwrap_or(&empty);
+    let total_lines = view.lines.len();
+    let rows = visible_lines(total_lines, &view.map, folded);
+    let number_font = f32::from(crate::theme::fs(10.0));
+    let number_w = line_number_gutter_width(total_lines, number_font);
+    let chevron_w = fold_chevron_width(number_font);
+    let line_h = crate::theme::fs(16.0);
+    let hidden_rows = rows.len().saturating_sub(MAX_FOLD_ROWS);
+
+    let ctx = FoldRowCtx {
+        item_id,
+        text,
+        view,
+        number_w,
+        chevron_w,
+        palette,
+        on_fold,
+    };
+    let mut list = div().w_full().flex().flex_col();
+    for row in rows.iter().take(MAX_FOLD_ROWS) {
+        list = list.child(render_json_fold_row(&ctx, *row, folded.contains(&row.line)));
+    }
+    if hidden_rows > 0 {
+        list = list.child(
+            div()
+                .pl(px(number_w + chevron_w + 6.0))
+                .pt(px(4.0))
+                .text_size(crate::theme::fs(10.0))
+                .line_height(line_h)
+                .text_color(palette.text_muted)
+                .child(t!("preview.fold_more_lines", count = hidden_rows).to_string()),
+        );
+    }
+
+    div()
+        .id("preview-code-scroll")
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .rounded(px(9.0))
+        .bg(palette.bg_code)
+        .px(px(10.0))
+        .py(px(9.0))
+        .overflow_y_scroll()
+        .child(list)
+        .into_any_element()
+}
+
+/// Inputs shared by every row of one foldable JSON preview.
+struct FoldRowCtx<'a> {
+    item_id: ClipItemId,
+    text: &'a str,
+    view: &'a JsonFoldView,
+    number_w: f32,
+    chevron_w: f32,
+    palette: &'a ThemePalette,
+    on_fold: &'a JsonFoldAction,
+}
+
+fn render_json_fold_row(ctx: &FoldRowCtx<'_>, row: VisibleLine, is_folded: bool) -> AnyElement {
+    let FoldRowCtx {
+        item_id,
+        text,
+        view,
+        number_w,
+        chevron_w,
+        palette,
+        on_fold,
+    } = *ctx;
+    let line_h = crate::theme::fs(16.0);
+    let line_range = view.lines.get(row.line).cloned().unwrap_or(0..0);
+    let line_text = text.get(line_range).unwrap_or_default().to_owned();
+    let highlights = tokens_to_highlights(&view.line_highlights(row.line), palette);
+    let region_idx = view.map.region_at(row.line);
+
+    let number = div()
+        .w(px(number_w))
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .text_right()
+        .font_family(mono_font_family())
+        .text_size(crate::theme::fs(10.0))
+        .line_height(line_h)
+        .text_color(palette.text_muted)
+        .child((row.line + 1).to_string());
+
+    let chevron = match region_idx {
+        Some(_) => {
+            let cb = Rc::clone(on_fold);
+            let line = row.line;
+            div()
+                .id(("json-fold-chevron", row.line))
+                .w(px(chevron_w))
+                .flex_shrink_0()
+                .flex()
+                .justify_center()
+                .cursor_pointer()
+                .rounded(px(3.0))
+                .hover(|s| s.bg(palette.bg_hover).text_color(palette.text_primary))
+                .text_size(crate::theme::fs(9.0))
+                .line_height(line_h)
+                .text_color(palette.text_muted)
+                .tooltip(text_tooltip(t!("preview.fold_hint").to_string(), palette))
+                .on_click(move |ev: &gpui_kit::ClickEvent, _, cx| {
+                    let recursive = ev.modifiers().alt;
+                    cb(item_id, FoldCommand::Toggle { line, recursive }, cx);
+                })
+                .child(if is_folded { "▸" } else { "▾" })
+                .into_any_element()
+        }
+        None => div().w(px(chevron_w)).flex_shrink_0().into_any_element(),
+    };
+
+    let mut content = div()
+        .flex_1()
+        .min_w_0()
+        .when(row.folded.is_some(), |el| {
+            el.flex().flex_wrap().items_start()
+        })
+        .font_family(mono_font_family())
+        .text_size(crate::theme::fs(11.0))
+        .line_height(line_h)
+        .text_color(palette.text_primary)
+        .child(StyledText::new(line_text).with_highlights(highlights));
+
+    if let Some(region) = row.folded.and_then(|idx| view.map.regions().get(idx)) {
+        let close = match region.kind {
+            FoldKind::Object => "…}",
+            FoldKind::Array => "…]",
+        };
+        let trailing = view
+            .lines
+            .get(region.end_line)
+            .and_then(|end| text.get(region.close_byte + 1..end.end))
+            .unwrap_or_default()
+            .to_owned();
+        let cb = Rc::clone(on_fold);
+        let line = row.line;
+        content = content
+            .child(
+                div()
+                    .id(("json-fold-summary", row.line))
+                    .cursor_pointer()
+                    .px(px(3.0))
+                    .rounded(px(3.0))
+                    .bg(palette.bg_elevated)
+                    .hover(|s| s.bg(palette.bg_hover))
+                    .text_color(palette.text_secondary)
+                    .on_click(move |ev: &gpui_kit::ClickEvent, _, cx| {
+                        let recursive = ev.modifiers().alt;
+                        cb(item_id, FoldCommand::Toggle { line, recursive }, cx);
+                    })
+                    .child(close),
+            )
+            .when(!trailing.is_empty(), |el| el.child(trailing))
+            .child(
+                div()
+                    .pl(px(8.0))
+                    .text_size(crate::theme::fs(10.0))
+                    .text_color(palette.text_muted)
+                    .child(format!("// {}", fold_summary(region.kind, region.children))),
+            );
+    }
+
+    div()
+        .w_full()
+        .min_h(line_h)
+        .flex()
+        .items_start()
+        .child(number)
+        .child(chevron)
+        .child(div().w(px(4.0)).flex_shrink_0())
+        .child(content)
         .into_any_element()
 }
 
@@ -2260,43 +2552,53 @@ fn render_clean_top_meta(
                 let cb = Rc::clone(&callbacks.on_copy_snippet);
                 let text = prep.code_formatted.clone();
                 let show_copied = copied_badge == Some("top-code-copy-chip");
+                let fold_controls = prep
+                    .json_fold
+                    .as_ref()
+                    .map(|_| render_fold_header_controls(summary.id, palette, callbacks));
+                let copy_chip = div()
+                    .id("top-code-copy-chip")
+                    .cursor_pointer()
+                    .px(px(7.0))
+                    .py(px(2.0))
+                    .rounded(px(5.0))
+                    .bg(if show_copied {
+                        palette.accent_green_soft
+                    } else {
+                        palette.bg_elevated
+                    })
+                    .hover(|s| {
+                        if show_copied {
+                            s
+                        } else {
+                            s.bg(palette.bg_hover)
+                        }
+                    })
+                    .text_size(crate::theme::fs(9.0))
+                    .line_height(crate::theme::fs(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if show_copied {
+                        palette.accent_green
+                    } else {
+                        palette.text_secondary
+                    })
+                    .on_click(move |_, _, cx| {
+                        cb(SharedString::from("top-code-copy-chip"), text.clone(), cx)
+                    })
+                    .child(if show_copied {
+                        format!("{} ✓", t!("preview.copied"))
+                    } else if summary.subtype == SmartSubtype::Json {
+                        t!("preview.copy_formatted").to_string()
+                    } else {
+                        t!("preview.copy").to_string()
+                    });
                 Some(
                     div()
-                        .id("top-code-copy-chip")
-                        .cursor_pointer()
-                        .px(px(7.0))
-                        .py(px(2.0))
-                        .rounded(px(5.0))
-                        .bg(if show_copied {
-                            palette.accent_green_soft
-                        } else {
-                            palette.bg_elevated
-                        })
-                        .hover(|s| {
-                            if show_copied {
-                                s
-                            } else {
-                                s.bg(palette.bg_hover)
-                            }
-                        })
-                        .text_size(crate::theme::fs(9.0))
-                        .line_height(crate::theme::fs(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if show_copied {
-                            palette.accent_green
-                        } else {
-                            palette.text_secondary
-                        })
-                        .on_click(move |_, _, cx| {
-                            cb(SharedString::from("top-code-copy-chip"), text.clone(), cx)
-                        })
-                        .child(if show_copied {
-                            format!("{} ✓", t!("preview.copied"))
-                        } else if summary.subtype == SmartSubtype::Json {
-                            t!("preview.copy_formatted").to_string()
-                        } else {
-                            t!("preview.copy").to_string()
-                        })
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .when_some(fold_controls, |el, controls| el.child(controls))
+                        .child(copy_chip)
                         .into_any_element(),
                 )
             }
@@ -2430,6 +2732,45 @@ fn render_clean_top_meta(
                 )
                 .when_some(utility_chip, |el, chip| el.child(chip)),
         )
+        .into_any_element()
+}
+
+/// Small 全部折叠 / 全部展开 chips for foldable JSON, placed beside 复制格式化.
+fn render_fold_header_controls(
+    item_id: ClipItemId,
+    palette: &ThemePalette,
+    callbacks: &PreviewCallbacks,
+) -> AnyElement {
+    let chip = |id: &'static str, label: String, cmd: FoldCommand| {
+        let cb = Rc::clone(&callbacks.on_json_fold);
+        div()
+            .id(id)
+            .cursor_pointer()
+            .px(px(6.0))
+            .py(px(2.0))
+            .rounded(px(5.0))
+            .hover(|s| s.bg(palette.bg_hover).text_color(palette.text_primary))
+            .text_size(crate::theme::fs(9.0))
+            .line_height(crate::theme::fs(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(palette.text_muted)
+            .on_click(move |_, _, cx| cb(item_id, cmd, cx))
+            .child(label)
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(2.0))
+        .child(chip(
+            "top-json-fold-all",
+            t!("preview.fold_all").to_string(),
+            FoldCommand::FoldAll,
+        ))
+        .child(chip(
+            "top-json-unfold-all",
+            t!("preview.unfold_all").to_string(),
+            FoldCommand::UnfoldAll,
+        ))
         .into_any_element()
 }
 
@@ -3133,9 +3474,6 @@ mod tests {
             format_unix_timestamp_with_offset("1700000000000", -5 * 3600).iso_local,
             "2023-11-14 17:13:20 -05:00"
         );
-        assert_eq!(line_number_gutter_width(42), 18.0);
-        assert_eq!(line_number_gutter_width(350), 24.0);
-        assert_eq!(line_number_gutter_width(1200), 31.0);
     }
 
     #[test]
@@ -3160,6 +3498,135 @@ mod tests {
             assert!(sample.is_char_boundary(range.start));
             assert!(sample.is_char_boundary(range.end));
             prev_end = range.end;
+        }
+    }
+
+    #[test]
+    fn gutter_width_fits_every_digit_of_the_largest_line_number() {
+        assert_eq!(line_number_gutter_width(9, 10.0), 10.5);
+        assert_eq!(line_number_gutter_width(18, 10.0), 16.5);
+        assert_eq!(line_number_gutter_width(350, 10.0), 23.0);
+        assert_eq!(line_number_gutter_width(1200, 10.0), 29.0);
+        assert_eq!(line_number_gutter_width(10_000, 10.0), 35.0);
+        assert_eq!(line_number_gutter_width(0, 10.0), 10.5);
+        // Scaled text (1.5x): two digits need more than the old fixed 18 px.
+        let scaled = line_number_gutter_width(18, 15.0);
+        assert!(scaled >= 2.0 * 15.0 * 0.615 + 2.0, "{scaled}");
+        assert!(scaled > 18.0);
+        for n in [1usize, 9, 10, 99, 100, 999, 1000] {
+            assert!(line_number_gutter_width(n + 1, 12.0) >= line_number_gutter_width(n, 12.0));
+        }
+        assert_eq!(fold_chevron_width(10.0), 13.0);
+    }
+
+    #[test]
+    fn fold_summary_counts_keys_and_items() {
+        assert_eq!(
+            t!("preview.fold_keys", locale = "en-US", count = 13),
+            "13 keys"
+        );
+        assert_eq!(
+            t!("preview.fold_items", locale = "en-US", count = 5),
+            "5 items"
+        );
+        assert_eq!(
+            t!("preview.fold_keys", locale = "zh-CN", count = 13),
+            "13 个键"
+        );
+        assert_eq!(
+            t!("preview.fold_items", locale = "zh-CN", count = 5),
+            "5 项"
+        );
+        let keys = fold_summary(FoldKind::Object, 13);
+        let items = fold_summary(FoldKind::Array, 5);
+        assert!(keys.contains("13") && items.contains('5'));
+        assert_ne!(
+            fold_summary(FoldKind::Object, 2),
+            fold_summary(FoldKind::Array, 2)
+        );
+    }
+
+    fn text_clip(subtype: SmartSubtype, text: &str) -> ClipItem {
+        use clipboardx_model::ClipSummary;
+        ClipItem {
+            summary: ClipSummary {
+                id: ClipItemId(42),
+                kind: ClipKind::Text,
+                subtype,
+                content_hash: "h".to_owned(),
+                preview_text: text.to_owned(),
+                alias: String::new(),
+                ocr_text: String::new(),
+                source_app_name: None,
+                byte_size: text.len() as u64,
+                is_favorite: false,
+                pin_order: None,
+                group_id: None,
+                created_at_ms: 0,
+                updated_at_ms: 0,
+                use_count: 1,
+                thumb_ref: None,
+                detected_lang: Some("json".to_owned()),
+                meta_json: "{}".to_owned(),
+                match_snippet: None,
+            },
+            full_text: text.to_owned(),
+            payload_inline: None,
+            blob_ref: None,
+        }
+    }
+
+    #[test]
+    fn json_preview_builds_fold_view_and_keeps_full_text_for_copy() {
+        let raw = r#"{"account":{"id":1,"tags":["a","b"]},"ok":true}"#;
+        let prep = PreparedPreview::from_item(&text_clip(SmartSubtype::Json, raw));
+        assert!(
+            prep.json_fold.is_some(),
+            "nested pretty JSON must be foldable"
+        );
+        let Some(view) = prep.json_fold.clone() else {
+            return;
+        };
+        // Root, "account", "tags".
+        assert_eq!(view.map.regions().len(), 3);
+        assert_eq!(view.lines.len(), prep.code_total_lines);
+        // Folding is view-only: the copy source stays the full formatted text.
+        assert_eq!(prep.code_formatted.lines().count(), prep.code_total_lines);
+        assert!(prep.code_formatted.contains("\"tags\""));
+
+        // Per-line tokens are shifted to the line start: `  "account": {` keys at byte 2.
+        let line1 = &prep.code_formatted[view.lines[1].clone()];
+        assert_eq!(line1, "  \"account\": {");
+        let hl = view.line_highlights(1);
+        assert_eq!(
+            hl.first().map(|(r, k)| (r.clone(), *k)),
+            Some((2..11, SyntaxTokenKind::Purple))
+        );
+
+        let same = PreparedPreview::from_item(&text_clip(SmartSubtype::Json, raw));
+        let changed = PreparedPreview::from_item(&text_clip(
+            SmartSubtype::Json,
+            r#"{"account":{"id":2,"tags":["a","b"]},"ok":true}"#,
+        ));
+        let fp = |p: &PreparedPreview| p.json_fold.as_ref().map(|v| v.fingerprint);
+        assert_eq!(fp(&same), fp(&prep));
+        assert_ne!(fp(&changed), fp(&prep));
+    }
+
+    #[test]
+    fn invalid_flat_or_non_json_clips_have_no_folds() {
+        for (subtype, text) in [
+            (SmartSubtype::Json, "{\"a\": [1, 2,"),
+            (SmartSubtype::Json, "[]"),
+            (SmartSubtype::Json, "42"),
+            (
+                SmartSubtype::Code,
+                "fn main() {\n    let a = [\n        1,\n    ];\n}",
+            ),
+        ] {
+            let prep = PreparedPreview::from_item(&text_clip(subtype, text));
+            assert!(prep.json_fold.is_none(), "{text:?}");
+            assert_eq!(prep.code_formatted, text);
         }
     }
 
