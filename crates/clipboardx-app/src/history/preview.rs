@@ -1077,7 +1077,7 @@ fn render_image_main(
                 .w_full()
                 .h(px(ocr_pane_height))
                 .min_h(px(clipboardx_model::LayoutSpec::OCR_PANE_MIN_HEIGHT))
-                .flex_shrink()
+                .flex_shrink(1.0)
                 .rounded(px(9.0))
                 .bg(palette.bg_code)
                 .px(px(10.0))
