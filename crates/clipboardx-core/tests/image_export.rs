@@ -77,6 +77,8 @@ fn image_clip_exports_plain_png_at_stable_absolute_path() -> TestResult {
     };
     assert!(svc.export_image_file(text_id, &exports).is_err());
 
-    fs::remove_dir_all(&dir)?;
+    // The database stays locked on Windows while the service is alive.
+    drop(svc);
+    let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
