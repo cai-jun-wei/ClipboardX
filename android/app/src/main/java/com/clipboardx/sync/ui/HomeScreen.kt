@@ -82,12 +82,14 @@ import org.json.JSONObject
 
 /** One entry of the long-press menu (desktop right-click `render_context_menu_overlay`). */
 enum class RowMenuAction {
-    Copy, CopyAndReturn, CopyPlain, CopyOcr, Pin, Unpin, PinUp, PinDown, PinTop, Favorite, Unfavorite,
+    Detail, Copy, CopyAndReturn, CopyPlain, CopyOcr, Pin, Unpin, PinUp, PinDown, PinTop, Favorite, Unfavorite,
     EditAlias, AssignGroup, EditContent, Send, Select, Delete,
 }
 
 /** Menu entries for one row, in the desktop order (paste → copy on Android). */
 fun rowMenuActions(s: ClipSummary, compact: Boolean, paired: Boolean): List<RowMenuAction> = buildList {
+    // Single tap copies by default on phones, so the menu is the way into the preview card.
+    if (!compact) add(RowMenuAction.Detail)
     add(RowMenuAction.Copy)
     if (!compact) add(RowMenuAction.CopyAndReturn)
     if (s.kind == ClipKind.RichText || s.kind == ClipKind.Files || s.subtype == SmartSubtype.Json || s.subtype == SmartSubtype.Code) add(RowMenuAction.CopyPlain)
@@ -106,6 +108,7 @@ fun rowMenuActions(s: ClipSummary, compact: Boolean, paired: Boolean): List<RowM
 
 private val RowMenuAction.i18nKey: String
     get() = when (this) {
+        RowMenuAction.Detail -> "context_menu.detail"
         RowMenuAction.Copy -> "context_menu.copy_only"
         RowMenuAction.CopyAndReturn -> "context_menu.copy_return"
         RowMenuAction.CopyPlain -> "context_menu.copy_plain"
@@ -172,6 +175,7 @@ fun HomeScreen(
     fun onMenu(s: ClipSummary, a: RowMenuAction) {
         val pinTab = tabForPin(tab, query)
         when (a) {
+            RowMenuAction.Detail -> onOpenDetail(s.id)
             RowMenuAction.Copy -> copy(s)
             RowMenuAction.CopyAndReturn -> copy(s, andReturn = true)
             RowMenuAction.CopyPlain -> copy(s, plain = true)
@@ -277,7 +281,13 @@ fun HomeScreen(
                         }
                     },
                     onLongClickCompact = { s -> copy(s, plain = true) },
-                    onMenu = { s, a -> onMenu(s, a) },
+                    onMenu = { s, a ->
+                        if (a == RowMenuAction.Detail && wide) {
+                            activeId = s.id
+                        } else {
+                            onMenu(s, a)
+                        }
+                    },
                 )
             }
         }
@@ -459,6 +469,7 @@ fun RowContextMenu(s: ClipSummary, compact: Boolean, paired: Boolean, onDismiss:
 @Composable
 private fun MenuGlyph(a: RowMenuAction, tint: Color) {
     when (a) {
+        RowMenuAction.Detail -> CxIcon(AppIcon.Eye, 15.dp, tint)
         RowMenuAction.Copy, RowMenuAction.CopyPlain, RowMenuAction.CopyOcr -> CxIcon(AppIcon.Copy, 15.dp, tint)
         RowMenuAction.CopyAndReturn -> CxIcon(AppIcon.Bolt, 15.dp, tint)
         RowMenuAction.Pin, RowMenuAction.Unpin, RowMenuAction.PinUp, RowMenuAction.PinDown, RowMenuAction.PinTop ->
