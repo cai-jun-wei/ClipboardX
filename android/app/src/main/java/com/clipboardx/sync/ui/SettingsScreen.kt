@@ -3,8 +3,10 @@ package com.clipboardx.sync.ui
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -13,9 +15,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -560,7 +564,15 @@ private fun AboutSection() {
         if (r.version == p.ignoredUpdateVersion) return@let
         if (r.notes.isNotBlank()) {
             SectionTitle(tr("settings.about.whats_new"))
-            Text(r.notes.take(1500), style = MaterialTheme.typography.bodySmall)
+            // Release bodies are Markdown: render them (bounded height, scrolls on its own).
+            Box(
+                Modifier.fillMaxWidth().heightIn(max = 360.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                    .verticalScroll(rememberScrollState())
+                    .padding(12.dp),
+            ) {
+                MarkdownText(r.notes, fullChangelogLabel = tr("settings.about.full_changelog"))
+            }
         }
         if (progress in 0..100) {
             LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))

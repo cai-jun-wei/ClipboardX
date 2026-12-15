@@ -273,6 +273,7 @@ object I18n {
         "settings.about.view_github_release" to ("在 GitHub 查看 Release" to "View the release on GitHub"),
         "settings.about.ignore_version" to ("忽略此版本" to "Skip this version"),
         "settings.about.whats_new" to ("本次更新内容" to "What's new"),
+        "settings.about.full_changelog" to ("完整变更记录" to "Full changelog"),
         "settings.about.repo_btn" to ("GitHub 开源仓库" to "GitHub repository"),
         "settings.about.issue_btn" to ("反馈 Bug / 建议" to "Report a bug"),
         "settings.about.failed" to ("检查失败：%{msg}" to "Check failed: %{msg}"),
