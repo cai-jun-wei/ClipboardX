@@ -65,7 +65,7 @@ object CxSize {
     val rowHeight = 56.dp // desktop 44px stride
 }
 
-/** Desktop `AppIcon` set, converted 1:1 from `assets/icons/*.svg`. */
+/** Desktop `AppIcon` set, converted 1:1 from the SVGs in `assets/icons`. */
 enum class AppIcon(@DrawableRes val res: Int) {
     Text(R.drawable.cx_ic_text), Code(R.drawable.cx_ic_code), Link(R.drawable.cx_ic_link), File(R.drawable.cx_ic_file),
     Search(R.drawable.cx_ic_search), Settings(R.drawable.cx_ic_settings), Plus(R.drawable.cx_ic_plus),
