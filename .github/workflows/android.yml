@@ -26,6 +26,12 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      # Robolectric fetches android-all from Maven Central at test time; keep it between runs.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-4.14.1-sdk34
+
       - name: CJK font for screenshot tests
         run: |
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/NotoSansSC.ttf" "https://github.com/google/fonts/raw/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf" \
@@ -34,7 +40,8 @@ jobs:
       - name: Unit tests (core JVM + app, Robolectric screenshots)
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon :core:test testDebugUnitTest
+          # One retry: a dropped Maven Central download of android-all fails the Robolectric tests.
+          ./gradlew --no-daemon :core:test testDebugUnitTest || (sleep 30 && ./gradlew --no-daemon :core:test testDebugUnitTest)
 
       - name: Build APK (+ instrumented test APK compiles)
         run: ./gradlew --no-daemon assembleRelease assembleDebugAndroidTest
