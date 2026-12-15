@@ -33,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -182,10 +183,10 @@ class BubbleService : LifecycleService(), SavedStateRegistryOwner, ViewModelStor
                 v.let { }
                 CompositionLocalProvider(com.clipboardx.sync.LocalI18nTick provides v) {
                     ClipboardXTheme(App.prefs.themeMode, App.prefs.darkTheme, App.prefs.lightTheme, App.prefs.fontScale) {
-                        Surface(shape = RoundedCornerShape(16.dp), tonalElevation = 6.dp, shadowElevation = 8.dp) {
+                        Surface(shape = RoundedCornerShape(14.dp), color = com.clipboardx.sync.ui.LocalCx.current.bgWindow, shadowElevation = 12.dp) {
                             Column(Modifier.fillMaxWidth().heightIn(max = 520.dp)) {
                                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(I18n.t("bubble.title"), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                                    Text(I18n.t("bubble.title"), fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, color = com.clipboardx.sync.ui.LocalCx.current.textPrimary, modifier = Modifier.weight(1f))
                                     TextButton(onClick = {
                                         hidePanel()
                                         startActivity(Intent(this@BubbleService, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

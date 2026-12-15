@@ -2,52 +2,43 @@ package com.clipboardx.sync.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -61,14 +52,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.clipboardx.core.ClipKind
 import com.clipboardx.core.ClipSummary
 import com.clipboardx.core.FilterTab
 import com.clipboardx.core.PinMove
 import com.clipboardx.core.SearchCandidate
+import com.clipboardx.core.SmartSubtype
 import com.clipboardx.sync.App
 import com.clipboardx.sync.Capture
 import com.clipboardx.sync.ClipActions
@@ -82,7 +80,51 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+/** One entry of the long-press menu (desktop right-click `render_context_menu_overlay`). */
+enum class RowMenuAction {
+    Copy, CopyAndReturn, CopyPlain, CopyOcr, Pin, Unpin, PinUp, PinDown, PinTop, Favorite, Unfavorite,
+    EditAlias, AssignGroup, EditContent, Send, Select, Delete,
+}
+
+/** Menu entries for one row, in the desktop order (paste → copy on Android). */
+fun rowMenuActions(s: ClipSummary, compact: Boolean, paired: Boolean): List<RowMenuAction> = buildList {
+    add(RowMenuAction.Copy)
+    if (!compact) add(RowMenuAction.CopyAndReturn)
+    if (s.kind == ClipKind.RichText || s.kind == ClipKind.Files || s.subtype == SmartSubtype.Json || s.subtype == SmartSubtype.Code) add(RowMenuAction.CopyPlain)
+    if (s.kind == ClipKind.Image && s.ocrText.isNotBlank()) add(RowMenuAction.CopyOcr)
+    if (s.pinOrder != null) {
+        add(RowMenuAction.Unpin); add(RowMenuAction.PinUp); add(RowMenuAction.PinDown); add(RowMenuAction.PinTop)
+    } else add(RowMenuAction.Pin)
+    add(if (s.isFavorite) RowMenuAction.Unfavorite else RowMenuAction.Favorite)
+    add(RowMenuAction.EditAlias)
+    add(RowMenuAction.AssignGroup)
+    if (s.kind == ClipKind.Text || s.kind == ClipKind.RichText) add(RowMenuAction.EditContent)
+    if (paired && s.kind != ClipKind.Files) add(RowMenuAction.Send)
+    add(RowMenuAction.Select)
+    add(RowMenuAction.Delete)
+}
+
+private val RowMenuAction.i18nKey: String
+    get() = when (this) {
+        RowMenuAction.Copy -> "context_menu.copy_only"
+        RowMenuAction.CopyAndReturn -> "context_menu.copy_return"
+        RowMenuAction.CopyPlain -> "context_menu.copy_plain"
+        RowMenuAction.CopyOcr -> "context_menu.copy_ocr"
+        RowMenuAction.Pin -> "context_menu.pin"
+        RowMenuAction.Unpin -> "context_menu.unpin"
+        RowMenuAction.PinUp -> "context_menu.pin_move_up"
+        RowMenuAction.PinDown -> "context_menu.pin_move_down"
+        RowMenuAction.PinTop -> "context_menu.pin_move_top"
+        RowMenuAction.Favorite -> "context_menu.favorite"
+        RowMenuAction.Unfavorite -> "context_menu.unfavorite"
+        RowMenuAction.EditAlias -> "context_menu.edit_alias"
+        RowMenuAction.AssignGroup -> "context_menu.assign_group"
+        RowMenuAction.EditContent -> "context_menu.edit_content"
+        RowMenuAction.Send -> "context_menu.send"
+        RowMenuAction.Select -> "context_menu.select"
+        RowMenuAction.Delete -> "context_menu.delete"
+    }
+
 @Composable
 fun HomeScreen(
     onOpenDetail: (Long) -> Unit,
@@ -90,6 +132,7 @@ fun HomeScreen(
     onUnlockVault: () -> Unit,
     compact: Boolean = false,
     onCopied: () -> Unit = {},
+    onCopyAndReturn: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -97,183 +140,146 @@ fun HomeScreen(
     var tab by rememberSaveable { mutableStateOf(FilterTab.All) }
     var query by rememberSaveable { mutableStateOf("") }
     var groupId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var activeId by rememberSaveable { mutableStateOf<Long?>(null) }
     val rows by App.history.candidates.collectAsState(initial = emptyList<SearchCandidate>())
     val groups by App.history.groups.collectAsState(initial = emptyList())
+    val total by App.history.count.collectAsState(initial = 0)
     var results by remember { mutableStateOf<List<ClipSummary>>(emptyList()) }
     val selection = remember { mutableStateListOf<Long>() }
-    var sheetFor by remember { mutableStateOf<ClipSummary?>(null) }
     var aliasFor by remember { mutableStateOf<ClipSummary?>(null) }
     var groupFor by remember { mutableStateOf<ClipSummary?>(null) }
+    var editFor by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     val syncStatus by SyncRepository.status.collectAsState()
     val prefsVersion by prefs.version.collectAsState()
     val paired = remember(prefsVersion) { prefs.isPaired }
+    val tapToCopy = remember(prefsVersion) { prefs.tapToCopy }
 
     LaunchedEffect(rows, tab, query, groupId) {
         results = withContext(Dispatchers.Default) { App.history.query(rows, tab, groupId, query) }
     }
 
-    fun copy(s: ClipSummary, plain: Boolean = false) {
+    fun copy(s: ClipSummary, plain: Boolean = false, andReturn: Boolean = false) {
         scope.launch {
             if (ClipActions.copyById(context, s.id, plain)) {
                 App.toast(I18n.t("preview.copied"))
                 onCopied()
+                if (andReturn) onCopyAndReturn()
             }
         }
     }
 
-    Scaffold(
-        topBar = {
-            if (selection.isNotEmpty()) {
-                TopAppBar(
-                    title = { Text(tr("topbar.selected", "count" to selection.size)) },
-                    navigationIcon = { IconButton(onClick = { selection.clear() }) { Icon(Icons.Default.Close, null) } },
-                    actions = {
-                        IconButton(onClick = { selection.clear(); selection.addAll(results.map { it.id }) }) {
-                            Icon(Icons.Default.SelectAll, tr("topbar.select_all"))
-                        }
-                        IconButton(onClick = { confirmDelete = true }) { Icon(Icons.Default.Delete, tr("preview.delete")) }
-                    },
-                )
-            } else if (!compact) {
-                TopAppBar(
-                    title = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(tr("app.name"))
-                            if (paired) {
-                                Spacer(Modifier.width(8.dp))
-                                val c = when (syncStatus) {
-                                    SyncStatus.Connected -> LocalExtraColors.current.green
-                                    SyncStatus.Connecting -> LocalExtraColors.current.amber
-                                    else -> MaterialTheme.colorScheme.error
-                                }
-                                Box(Modifier.size(8.dp).clip(CircleShape).background(c))
-                            }
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                    actions = {
-                        IconButton(onClick = {
-                            scope.launch {
-                                val o = Capture.captureClipboard(context, null, send = prefs.autoSendOnOpen, onlyIfNew = true)
-                                App.toast(Capture.describe(o))
-                            }
-                        }) { Icon(Icons.Default.ContentPaste, tr("topbar.capture")) }
-                        IconButton(onClick = onOpenSettings) { Icon(Icons.Default.Settings, tr("topbar.settings")) }
-                    },
-                )
+    fun onMenu(s: ClipSummary, a: RowMenuAction) {
+        val pinTab = tabForPin(tab, query)
+        when (a) {
+            RowMenuAction.Copy -> copy(s)
+            RowMenuAction.CopyAndReturn -> copy(s, andReturn = true)
+            RowMenuAction.CopyPlain -> copy(s, plain = true)
+            RowMenuAction.CopyOcr -> { ClipActions.copyText(context, s.ocrText); App.toast(I18n.t("preview.copied")) }
+            RowMenuAction.Pin -> scope.launch { App.history.pin(s.id, pinTab) }
+            RowMenuAction.Unpin -> scope.launch { App.history.unpin(s.id) }
+            RowMenuAction.PinUp -> scope.launch { App.history.movePin(s.id, PinMove.Up, pinTab) }
+            RowMenuAction.PinDown -> scope.launch { App.history.movePin(s.id, PinMove.Down, pinTab) }
+            RowMenuAction.PinTop -> scope.launch { App.history.movePin(s.id, PinMove.Top, pinTab) }
+            RowMenuAction.Favorite, RowMenuAction.Unfavorite -> scope.launch { App.history.toggleFavorite(s.id) }
+            RowMenuAction.EditAlias -> aliasFor = s
+            RowMenuAction.AssignGroup -> groupFor = s
+            RowMenuAction.EditContent -> scope.launch {
+                editFor = withContext(Dispatchers.IO) { App.history.get(s.id)?.let { App.history.fullText(it) } }
             }
-        },
-    ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize()) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                placeholder = { Text(tr("search.placeholder")) },
-                leadingIcon = { Icon(Icons.Default.Search, null) },
-                trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, null) } },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-            )
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // The overlay panel has no activity window, so it skips dialogs (vault, groups, sheets).
-                for (t in FilterTab.ALL_FULL) {
-                    if (compact && t == FilterTab.Accounts) continue
-                    FilterChip(selected = tab == t, onClick = { tab = t; selection.clear() }, label = { Text(tr(t.i18nKey)) })
-                }
-                if (tab != FilterTab.Accounts && !compact) GroupFilter(groups, groupId) { groupId = it }
+            RowMenuAction.Send -> scope.launch {
+                val e = App.history.get(s.id) ?: return@launch
+                val p = App.history.payloadOf(e, false) ?: return@launch
+                val r = SyncRepository.send(p, recordInHistory = false)
+                App.toast(r.fold({ I18n.t("toast.sent") }, { I18n.t("toast.send_failed", "msg" to it.message) }))
             }
+            RowMenuAction.Select -> selection.add(s.id)
+            RowMenuAction.Delete -> scope.launch { App.history.delete(listOf(s.id)) }
+        }
+    }
+
+    val p = LocalCx.current
+    val (statusText, statusColor) = when {
+        !paired -> tr("footer.encrypted_local") to p.green
+        syncStatus == SyncStatus.Connected -> tr("settings.sync.status_connected") to p.green
+        syncStatus == SyncStatus.Connecting -> tr("settings.sync.status_connecting") to p.amber
+        else -> tr("settings.sync.status_error") to p.red
+    }
+
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(p.bgWindow).let { if (compact) it else it.windowInsetsPadding(WindowInsets.safeDrawing) },
+    ) {
+        val wide = !compact && maxWidth >= 720.dp
+        val hint = when {
+            tab == FilterTab.Accounts -> tr("footer.phone_vault_hint")
+            compact || tapToCopy -> tr("footer.phone_copy_hint")
+            wide -> tr("footer.phone_pane_hint")
+            else -> tr("footer.phone_hint")
+        }
+        val active = if (wide) activeId?.takeIf { id -> results.any { it.id == id } } ?: results.firstOrNull()?.id else null
+        HomeLayout(
+            query = query,
+            onQuery = { query = it },
+            tab = tab,
+            onTab = { tab = it; selection.clear() },
+            tabs = if (compact) FilterTab.ALL_FULL - FilterTab.Accounts else FilterTab.ALL_FULL,
+            countLabel = if (tab == FilterTab.Accounts) null else tr("search.count_items", "count" to if (query.isBlank() && groupId == null && tab == FilterTab.All) total else results.size),
+            groupSlot = if (tab != FilterTab.Accounts && !compact) ({ GroupFilter(groups, groupId) { groupId = it } }) else null,
+            topActions = if (compact) null else ({
+                CxIconButton(
+                    AppIcon.Plus,
+                    onClick = {
+                        scope.launch {
+                            val o = Capture.captureClipboard(context, null, send = prefs.autoSendOnOpen, onlyIfNew = true)
+                            App.toast(Capture.describe(o))
+                        }
+                    },
+                    tint = p.blue,
+                    bg = p.blueSoft,
+                    contentDescription = tr("topbar.capture"),
+                )
+                CxIconButton(AppIcon.Settings, onClick = onOpenSettings, contentDescription = tr("topbar.settings"), modifier = Modifier.testTag("open-settings"))
+            }),
+            selectionCount = selection.size,
+            onSelectAll = { selection.clear(); selection.addAll(results.map { it.id }) },
+            onDeleteSelected = { confirmDelete = true },
+            onClearSelection = { selection.clear() },
+            footerHint = hint,
+            footerStatus = statusText,
+            footerColor = statusColor,
+            wide = wide,
+            detail = if (wide && tab != FilterTab.Accounts) ({
+                val id = active
+                if (id == null) DetailIdle(Modifier.fillMaxSize())
+                else DetailPane(id, onBack = null, onCopyAndReturn = onCopyAndReturn, onDeleted = { activeId = null }, modifier = Modifier.fillMaxSize())
+            }) else null,
+        ) {
             if (tab == FilterTab.Accounts) {
                 VaultPane(query = query, onUnlock = onUnlockVault)
-                return@Column
-            }
-            if (results.isEmpty()) {
-                Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Spacer(Modifier.height(48.dp))
-                    Text(tr("search.empty_title"), style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(8.dp))
-                    Text(tr("search.empty_hint"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(8.dp))
-                    Text(tr("search.syntax_hint"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
-                }
+            } else if (results.isEmpty()) {
+                DetailIdle(Modifier.fillMaxSize(), tr("search.empty_title"), tr("search.empty_hint") + "\n\n" + tr("search.syntax_hint"))
             } else {
-                Text(
-                    tr("search.count_items", "count" to results.size),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.padding(start = 16.dp, top = 2.dp),
+                val groupNames = remember(groups) { groups.associate { it.id to it.name } }
+                ClipList(
+                    results = results,
+                    query = query,
+                    activeId = active,
+                    selection = selection,
+                    groupNames = groupNames,
+                    compact = compact,
+                    paired = paired,
+                    onClick = { s ->
+                        when {
+                            selection.isNotEmpty() -> if (s.id in selection) selection.remove(s.id) else selection.add(s.id)
+                            tapToCopy || compact -> copy(s)
+                            wide -> activeId = s.id
+                            else -> onOpenDetail(s.id)
+                        }
+                    },
+                    onLongClickCompact = { s -> copy(s, plain = true) },
+                    onMenu = { s, a -> onMenu(s, a) },
                 )
-                LazyColumn(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-                    items(results, key = { it.id }) { s ->
-                        val selected = s.id in selection
-                        ClipRow(
-                            s = s,
-                            query = query,
-                            selected = selected,
-                            selecting = selection.isNotEmpty(),
-                            onClick = {
-                                when {
-                                    selection.isNotEmpty() -> if (selected) selection.remove(s.id) else selection.add(s.id)
-                                    prefs.tapToCopy || compact -> copy(s)
-                                    else -> onOpenDetail(s.id)
-                                }
-                            },
-                            onLongClick = {
-                                when {
-                                    compact -> copy(s, plain = true)
-                                    selection.isEmpty() -> sheetFor = s
-                                    else -> selection.add(s.id)
-                                }
-                            },
-                            modifier = Modifier.animateItem(),
-                        )
-                    }
-                }
             }
-        }
-    }
-
-    sheetFor?.let { s ->
-        ModalBottomSheet(onDismissRequest = { sheetFor = null }) {
-            val pinnedHere = s.pinOrder != null
-            fun act(block: suspend () -> Unit) {
-                sheetFor = null
-                scope.launch { block() }
-            }
-            Text(s.alias.ifEmpty { s.previewText }, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.titleSmall)
-            Spacer(Modifier.height(8.dp))
-            SheetItem(tr("context_menu.detail")) { sheetFor = null; onOpenDetail(s.id) }
-            SheetItem(tr("context_menu.copy_only")) { sheetFor = null; copy(s) }
-            if (s.kind == ClipKind.RichText || s.kind == ClipKind.Files) SheetItem(tr("context_menu.paste_plain")) { sheetFor = null; copy(s, plain = true) }
-            SheetItem(tr(if (s.isFavorite) "context_menu.unfavorite" else "context_menu.favorite")) { act { App.history.toggleFavorite(s.id) } }
-            if (pinnedHere) {
-                SheetItem(tr("context_menu.unpin")) { act { App.history.unpin(s.id) } }
-                SheetItem(tr("context_menu.pin_move_up")) { act { App.history.movePin(s.id, PinMove.Up, tabForPin(tab, query)) } }
-                SheetItem(tr("context_menu.pin_move_down")) { act { App.history.movePin(s.id, PinMove.Down, tabForPin(tab, query)) } }
-                SheetItem(tr("context_menu.pin_move_top")) { act { App.history.movePin(s.id, PinMove.Top, tabForPin(tab, query)) } }
-            } else {
-                SheetItem(tr("context_menu.pin")) { act { App.history.pin(s.id, tabForPin(tab, query)) } }
-            }
-            SheetItem(tr("context_menu.edit_alias")) { sheetFor = null; aliasFor = s }
-            SheetItem(tr("context_menu.assign_group")) { sheetFor = null; groupFor = s }
-            if (prefs.isPaired && s.kind != ClipKind.Files) {
-                SheetItem(tr("context_menu.send")) {
-                    act {
-                        val e = App.history.get(s.id) ?: return@act
-                        val p = App.history.payloadOf(e, false) ?: return@act
-                        val r = SyncRepository.send(p, recordInHistory = false)
-                        App.toast(r.fold({ I18n.t("toast.sent") }, { I18n.t("toast.send_failed", "msg" to it.message) }))
-                    }
-                }
-            }
-            SheetItem(tr("context_menu.select")) { sheetFor = null; selection.add(s.id) }
-            SheetItem(tr("context_menu.delete"), danger = true) { act { App.history.delete(listOf(s.id)) } }
-            Spacer(Modifier.height(24.dp))
         }
     }
 
@@ -283,17 +289,17 @@ fun HomeScreen(
             scope.launch { App.history.setAlias(s.id, v) }
         }
     }
-
     groupFor?.let { s ->
         GroupPickerDialog(groups, s.groupId, onDismiss = { groupFor = null }) { gid ->
             groupFor = null
             scope.launch { App.history.assignGroup(s.id, gid) }
         }
     }
-
+    editFor?.let { t -> EditContentDialog(t, onDismiss = { editFor = null }) }
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
+            containerColor = p.bgSurface,
             title = { Text(tr("vault.confirm_delete")) },
             text = { Text(tr("topbar.selected", "count" to selection.size)) },
             confirmButton = {
@@ -305,10 +311,163 @@ fun HomeScreen(
                         App.history.delete(ids)
                         App.toast(I18n.t("toast.deleted", "count" to ids.size))
                     }
-                }) { Text(tr("preview.delete")) }
+                }) { Text(tr("preview.delete"), color = p.red) }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(tr("common.cancel")) } },
         )
+    }
+}
+
+/**
+ * Stateless chrome of the main panel (desktop dual / slim layout): topbar search + icons, filter
+ * strip with 分组 ▾ and the count, the list (and on wide screens the preview card), and the footer.
+ */
+@Composable
+fun HomeLayout(
+    query: String,
+    onQuery: (String) -> Unit,
+    tab: FilterTab,
+    onTab: (FilterTab) -> Unit,
+    tabs: List<FilterTab>,
+    countLabel: String?,
+    groupSlot: (@Composable () -> Unit)?,
+    topActions: (@Composable () -> Unit)?,
+    selectionCount: Int,
+    onSelectAll: () -> Unit,
+    onDeleteSelected: () -> Unit,
+    onClearSelection: () -> Unit,
+    footerHint: String,
+    footerStatus: String,
+    footerColor: Color,
+    wide: Boolean,
+    detail: (@Composable () -> Unit)?,
+    list: @Composable () -> Unit,
+) {
+    val p = LocalCx.current
+    Column(Modifier.fillMaxSize()) {
+        // ---- topbar ----
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (selectionCount > 0) {
+                CxIconButton(AppIcon.Close, onClick = onClearSelection)
+                Text(tr("topbar.selected", "count" to selectionCount), fontSize = 15.sp, fontWeight = FontWeight.Medium, color = p.textPrimary, modifier = Modifier.weight(1f))
+                CxSecondaryButton(tr("topbar.select_all"), onSelectAll)
+                CxSecondaryButton(tr("preview.delete"), onDeleteSelected, color = p.red)
+            } else {
+                CxSearchField(query, onQuery, tr("search.placeholder"), Modifier.weight(1f))
+                topActions?.invoke()
+            }
+        }
+        // ---- filter strip ----
+        CxTabStrip(tabs, tab, onTab, Modifier.padding(start = 8.dp, end = 12.dp, top = 2.dp, bottom = 6.dp)) {
+            if (groupSlot != null) {
+                Spacer(Modifier.width(4.dp))
+                groupSlot()
+            }
+            if (countLabel != null) {
+                Spacer(Modifier.width(8.dp))
+                Text(countLabel, fontSize = 12.sp, color = p.textMuted, maxLines = 1, modifier = Modifier.testTag("count"))
+            }
+        }
+        // ---- body ----
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (wide && detail != null) {
+                Row(Modifier.fillMaxSize().padding(start = 8.dp, end = 10.dp, bottom = 4.dp)) {
+                    Box(Modifier.width(340.dp).fillMaxHeight()) { list() }
+                    Spacer(Modifier.width(8.dp))
+                    Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(12.dp)).background(p.bgSurface)) { detail() }
+                }
+            } else {
+                list()
+            }
+        }
+        CxFooter(footerHint, footerStatus, footerColor)
+    }
+}
+
+@Composable
+fun ClipList(
+    results: List<ClipSummary>,
+    query: String,
+    activeId: Long?,
+    selection: List<Long>,
+    groupNames: Map<Long, String>,
+    compact: Boolean,
+    paired: Boolean,
+    onClick: (ClipSummary) -> Unit,
+    onLongClickCompact: (ClipSummary) -> Unit,
+    onMenu: (ClipSummary, RowMenuAction) -> Unit,
+) {
+    var menuFor by remember { mutableStateOf<Long?>(null) }
+    LazyColumn(Modifier.fillMaxSize().testTag("clip-list"), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+        itemsIndexed(results, key = { _, s -> s.id }) { ix, s ->
+            Box(Modifier.animateItem()) {
+                ClipRow(
+                    s = s,
+                    ix = ix,
+                    query = query,
+                    active = s.id == activeId || s.id in selection,
+                    selecting = selection.isNotEmpty(),
+                    checked = s.id in selection,
+                    groupName = s.groupId?.let { groupNames[it] },
+                    onClick = { onClick(s) },
+                    onLongClick = {
+                        when {
+                            compact -> onLongClickCompact(s)
+                            selection.isNotEmpty() -> onClick(s)
+                            else -> menuFor = s.id
+                        }
+                    },
+                )
+                if (menuFor == s.id) {
+                    RowContextMenu(s, compact, paired, onDismiss = { menuFor = null }) { a -> menuFor = null; onMenu(s, a) }
+                }
+            }
+        }
+    }
+}
+
+/** Desktop context menu card: surface, radius 9, compact items with a glyph. */
+@Composable
+fun RowContextMenu(s: ClipSummary, compact: Boolean, paired: Boolean, onDismiss: () -> Unit, onPick: (RowMenuAction) -> Unit) {
+    val p = LocalCx.current
+    DropdownMenu(
+        expanded = true,
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(10.dp),
+        containerColor = p.bgSurface,
+        shadowElevation = 10.dp,
+        offset = androidx.compose.ui.unit.DpOffset(56.dp, 0.dp),
+    ) {
+        for (a in rowMenuActions(s, compact, paired)) {
+            if (a == RowMenuAction.Delete) HorizontalDivider(Modifier.padding(vertical = 2.dp, horizontal = 8.dp), color = p.bgHover)
+            val fg = if (a == RowMenuAction.Delete) p.red else p.textPrimary
+            DropdownMenuItem(
+                text = { Text(tr(a.i18nKey), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = fg) },
+                leadingIcon = { MenuGlyph(a, fg) },
+                onClick = { onPick(a) },
+                modifier = Modifier.height(40.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MenuGlyph(a: RowMenuAction, tint: Color) {
+    when (a) {
+        RowMenuAction.Copy, RowMenuAction.CopyPlain, RowMenuAction.CopyOcr -> CxIcon(AppIcon.Copy, 15.dp, tint)
+        RowMenuAction.CopyAndReturn -> CxIcon(AppIcon.Bolt, 15.dp, tint)
+        RowMenuAction.Pin, RowMenuAction.Unpin, RowMenuAction.PinUp, RowMenuAction.PinDown, RowMenuAction.PinTop ->
+            Icon(Icons.Default.PushPin, null, Modifier.size(15.dp), tint = tint)
+        RowMenuAction.Favorite, RowMenuAction.Unfavorite -> Icon(Icons.Default.Star, null, Modifier.size(15.dp), tint = tint)
+        RowMenuAction.EditAlias, RowMenuAction.EditContent -> CxIcon(AppIcon.Text, 15.dp, tint)
+        RowMenuAction.AssignGroup -> CxIcon(AppIcon.Clipboard, 15.dp, tint)
+        RowMenuAction.Send -> CxIcon(AppIcon.Upload, 15.dp, tint)
+        RowMenuAction.Select -> Icon(Icons.Default.Check, null, Modifier.size(15.dp), tint = tint)
+        RowMenuAction.Delete -> CxIcon(AppIcon.Close, 15.dp, tint)
     }
 }
 
@@ -316,83 +475,128 @@ fun HomeScreen(
 private fun tabForPin(tab: FilterTab, query: String): FilterTab =
     com.clipboardx.core.Search.effectiveTab(tab, com.clipboardx.core.Search.parseQuery(query))
 
+/** List row (desktop `render_clip_row`): glyph / thumb, one-line title, source subtitle, time + ^N. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ClipRow(
     s: ClipSummary,
+    ix: Int,
     query: String,
-    selected: Boolean,
+    active: Boolean,
     selecting: Boolean,
+    checked: Boolean,
+    groupName: String?,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val cs = MaterialTheme.colorScheme
+    val p = LocalCx.current
     val colorHex = remember(s.metaJson) { runCatching { JSONObject(s.metaJson).optString("color_hex").takeIf { it.startsWith("#") } }.getOrNull() }
+    val alias = s.alias.trim()
+    val isColor = s.subtype == SmartSubtype.Color
+    val mono = alias.isEmpty() && (isColor || s.subtype == SmartSubtype.Code || s.subtype == SmartSubtype.Json || s.subtype == SmartSubtype.Jwt)
+    val source = s.sourceAppName ?: "System"
+    val subtitle = when {
+        s.matchSnippet != null -> "$source · ${s.matchSnippet}"
+        groupName != null -> "$source · $groupName"
+        s.kind == ClipKind.Image && s.ocrText.isNotBlank() -> "$source · ${tr("preview.ocr_done_tag")}"
+        else -> source
+    }
+    val title = alias.ifEmpty { s.previewText.replace('\n', ' ') }
     Row(
         modifier
             .fillMaxWidth()
-            .padding(vertical = 2.dp)
+            .padding(bottom = 2.dp)
+            .height(CxSize.rowHeight)
             .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) cs.secondaryContainer else cs.surfaceContainerLow)
+            .background(if (active) p.bgSelected else Color.Transparent)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 10.dp)
+            .testTag("row-$ix"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (selecting) {
-            Checkbox(checked = selected, onCheckedChange = { onClick() })
+            Box(
+                Modifier.size(20.dp).clip(CircleShape).background(if (checked) p.blue else p.bgElevated),
+                contentAlignment = Alignment.Center,
+            ) { if (checked) Icon(Icons.Default.Check, null, Modifier.size(14.dp), tint = p.onPrimary) }
+            Spacer(Modifier.width(10.dp))
         }
-        if (s.kind == ClipKind.Image) {
-            BlobImage(s.thumbRef, Modifier.size(width = 72.dp, height = 54.dp).clip(RoundedCornerShape(6.dp)), maxEdge = 240)
-        } else {
-            TypeBadge(s.kind, s.subtype, colorHex)
+        Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+            when {
+                isColor -> Box(Modifier.size(22.dp).clip(RoundedCornerShape(6.dp)).background(colorHex?.let { parseColor(it) } ?: p.blue))
+                s.kind == ClipKind.Image -> Box(Modifier.size(32.dp).clip(RoundedCornerShape(7.dp)).background(p.bgElevated)) {
+                    BlobImage(s.thumbRef, Modifier.fillMaxSize(), maxEdge = 160, contentScale = ContentScale.Crop)
+                }
+                else -> CxIcon(clipIcon(s.kind, s.subtype), 18.dp, if (active) p.textPrimary else p.textMuted)
+            }
         }
         Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            if (s.alias.isNotEmpty()) {
-                Text(highlighted(s.alias, query, cs.primaryContainer), style = MaterialTheme.typography.labelLarge, color = cs.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (s.pinOrder != null) {
+                    Icon(Icons.Default.PushPin, null, Modifier.size(12.dp), tint = p.blue)
+                    Spacer(Modifier.width(4.dp))
+                }
+                if (s.isFavorite) {
+                    Icon(Icons.Default.Star, null, Modifier.size(12.dp), tint = p.amber)
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(
+                    highlighted(title, query, p.blueSoft),
+                    fontSize = CxSize.titleSp,
+                    lineHeight = 18.sp,
+                    fontFamily = if (mono) MonoFont else null,
+                    fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                    color = p.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            val main = s.matchSnippet ?: s.previewText
+            Spacer(Modifier.height(2.dp))
             Text(
-                highlighted(main, query, cs.primaryContainer),
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 2,
+                if (s.matchSnippet != null) highlighted(subtitle, query, p.blueSoft) else androidx.compose.ui.text.AnnotatedString(subtitle),
+                fontSize = CxSize.subSp,
+                lineHeight = 15.sp,
+                color = p.textMuted,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val meta = listOfNotNull(s.sourceAppName, relativeTime(s.updatedAtMs), s.detectedLang).joinToString(" · ")
-            Text(meta, style = MaterialTheme.typography.labelSmall, color = cs.outline, maxLines = 1)
         }
-        if (s.pinOrder != null) Icon(Icons.Default.PushPin, null, Modifier.size(16.dp), tint = cs.primary)
-        if (s.isFavorite) Icon(Icons.Default.Star, null, Modifier.size(16.dp), tint = LocalExtraColors.current.amber)
+        Spacer(Modifier.width(8.dp))
+        Text(formatClipTime(s.updatedAtMs), fontSize = 12.sp, color = p.textMuted, maxLines = 1)
+        if (ix < 9) {
+            Spacer(Modifier.width(6.dp))
+            QuickIndexBadge(ix)
+        }
     }
 }
 
+/** 分组 ▾ in the filter strip (desktop group popover). */
 @Composable
-private fun SheetItem(text: String, danger: Boolean = false, onClick: () -> Unit) {
-    ListItem(
-        headlineContent = { Text(text, color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface) },
-        modifier = Modifier.combinedClickableCompat(onClick),
-    )
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-private fun Modifier.combinedClickableCompat(onClick: () -> Unit) = this.then(Modifier.combinedClickable(onClick = onClick))
-
-@Composable
-private fun GroupFilter(groups: List<GroupEntity>, groupId: Long?, onSelect: (Long?) -> Unit) {
+fun GroupFilter(groups: List<GroupEntity>, groupId: Long?, onSelect: (Long?) -> Unit) {
+    val p = LocalCx.current
     var open by remember { mutableStateOf(false) }
     var create by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     Box {
         val name = groups.firstOrNull { it.id == groupId }?.name
-        FilterChip(selected = groupId != null, onClick = { open = true }, label = { Text((name ?: tr("groups.filter_btn")) + " ▾") })
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            DropdownMenuItem(text = { Text(tr("groups.all")) }, onClick = { onSelect(null); open = false })
-            for (g in groups) DropdownMenuItem(text = { Text(g.name) }, onClick = { onSelect(g.id); open = false })
-            HorizontalDivider()
-            DropdownMenuItem(text = { Text(tr("groups.new_btn")) }, onClick = { open = false; create = true })
+        Box(
+            Modifier.clip(RoundedCornerShape(7.dp)).background(if (name != null || open) p.blueSoft else Color.Transparent)
+                .clickable { open = true }.padding(horizontal = 8.dp, vertical = 4.dp),
+        ) {
+            Text((name ?: tr("groups.filter_btn")) + " ▾", fontSize = 12.sp, color = if (name != null || open) p.blue else p.textMuted, maxLines = 1)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, shape = RoundedCornerShape(10.dp), containerColor = p.bgSurface, shadowElevation = 10.dp) {
+            DropdownMenuItem(text = { Text(tr("groups.all"), fontSize = 14.sp) }, onClick = { onSelect(null); open = false })
+            for (g in groups) DropdownMenuItem(
+                text = { Text(g.name, fontSize = 14.sp, color = if (g.id == groupId) p.blue else p.textPrimary) },
+                onClick = { onSelect(g.id); open = false },
+            )
+            HorizontalDivider(color = p.bgHover)
+            DropdownMenuItem(text = { Text(tr("groups.new_btn"), fontSize = 14.sp, color = p.blue) }, onClick = { open = false; create = true })
             if (groupId != null) {
-                DropdownMenuItem(text = { Text(tr("groups.delete"), color = MaterialTheme.colorScheme.error) }, onClick = {
+                DropdownMenuItem(text = { Text(tr("groups.delete"), fontSize = 14.sp, color = p.red) }, onClick = {
                     open = false
                     val id = groupId
                     onSelect(null)
@@ -414,8 +618,9 @@ fun TextPromptDialog(title: String, initial: String, placeholder: String, onDism
     var v by remember { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = { OutlinedTextField(v, { v = it }, placeholder = { Text(placeholder) }, singleLine = true) },
+        containerColor = LocalCx.current.bgSurface,
+        title = { Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+        text = { OutlinedTextField(v, { v = it }, placeholder = { Text(placeholder) }, singleLine = true, shape = RoundedCornerShape(10.dp)) },
         confirmButton = { TextButton(onClick = { onConfirm(v) }) { Text(tr("common.ok")) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(tr("common.cancel")) } },
     )
@@ -425,18 +630,29 @@ fun TextPromptDialog(title: String, initial: String, placeholder: String, onDism
 fun GroupPickerDialog(groups: List<GroupEntity>, current: Long?, onDismiss: () -> Unit, onPick: (Long?) -> Unit) {
     var creating by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val p = LocalCx.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(tr("context_menu.assign_group")) },
+        containerColor = p.bgSurface,
+        title = { Text(tr("context_menu.assign_group"), fontSize = 17.sp, fontWeight = FontWeight.Bold) },
         text = {
             Column {
-                ListItem(headlineContent = { Text(tr("groups.ungrouped")) }, modifier = Modifier.combinedClickableCompat { onPick(null) },
-                    trailingContent = { if (current == null) Icon(Icons.Default.Star, null) })
+                val colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                ListItem(
+                    headlineContent = { Text(tr("groups.ungrouped")) },
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(if (current == null) p.bgSelected else Color.Transparent).clickable { onPick(null) },
+                    colors = colors,
+                    trailingContent = { if (current == null) Icon(Icons.Default.Check, null, tint = p.blue) },
+                )
                 for (g in groups) {
-                    ListItem(headlineContent = { Text(g.name) }, modifier = Modifier.combinedClickableCompat { onPick(g.id) },
-                        trailingContent = { if (current == g.id) Icon(Icons.Default.Star, null) })
+                    ListItem(
+                        headlineContent = { Text(g.name) },
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(if (current == g.id) p.bgSelected else Color.Transparent).clickable { onPick(g.id) },
+                        colors = colors,
+                        trailingContent = { if (current == g.id) Icon(Icons.Default.Check, null, tint = p.blue) },
+                    )
                 }
-                if (groups.isEmpty()) Text(tr("groups.empty"), style = MaterialTheme.typography.bodySmall)
+                if (groups.isEmpty()) Text(tr("groups.empty"), fontSize = 12.sp, color = p.textMuted, textAlign = TextAlign.Start)
             }
         },
         confirmButton = { TextButton(onClick = { creating = true }) { Text(tr("groups.new_btn")) } },

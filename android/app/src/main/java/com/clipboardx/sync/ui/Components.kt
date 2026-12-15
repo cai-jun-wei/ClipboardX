@@ -6,6 +6,16 @@ import android.text.format.DateUtils
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -102,9 +112,13 @@ private val thumbCache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
 }
 
 /** Decodes a blob (thumbnail or full image) off the main thread, cached. */
+/** Test hook: screenshot tests supply bitmaps without a repository. */
+val LocalBlobLoader = staticCompositionLocalOf<((String) -> Bitmap?)?> { null }
+
 @Composable
 fun BlobImage(hash: String?, modifier: Modifier, maxEdge: Int = 640, contentScale: ContentScale = ContentScale.Crop) {
-    var bmp by remember(hash) { mutableStateOf(hash?.let { thumbCache.get("$it@$maxEdge") }) }
+    val loader = LocalBlobLoader.current
+    var bmp by remember(hash) { mutableStateOf(hash?.let { h -> loader?.invoke(h) ?: thumbCache.get("$h@$maxEdge") }) }
     LaunchedEffect(hash) {
         if (hash == null || bmp != null) return@LaunchedEffect
         bmp = withContext(Dispatchers.IO) {
@@ -120,38 +134,87 @@ fun BlobImage(hash: String?, modifier: Modifier, maxEdge: Int = 640, contentScal
     }
     val b = bmp
     if (b != null) {
-        Image(b.asImageBitmap(), contentDescription = null, modifier = modifier, contentScale = contentScale)
+        Image(b.asImageBitmap(), contentDescription = null, modifier = modifier.testTag("blob-loaded"), contentScale = contentScale)
     } else {
         Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant))
     }
 }
 
+/** Settings section header (desktop `section_header`: 10px Medium, text/muted). */
 @Composable
 fun SectionTitle(text: String) {
     Text(
         text,
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 6.dp),
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
+        color = LocalCx.current.textMuted,
+        modifier = Modifier.padding(start = 2.dp, top = 18.dp, bottom = 8.dp),
     )
 }
 
+/** Desktop `toggle_switch`: pill track, accent blue when on, bg/elevated when off. */
+@Composable
+fun CxToggle(checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+    val p = LocalCx.current
+    Box(
+        modifier.size(width = 40.dp, height = 23.dp).clip(RoundedCornerShape(50)).background(if (checked) p.blue else p.bgElevated)
+            .clickable { onChange(!checked) }.padding(2.5.dp),
+        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Box(Modifier.size(18.dp).clip(RoundedCornerShape(50)).background(Color.White))
+    }
+}
+
+/** Desktop `clean_toggle_row`. */
 @Composable
 fun SwitchRow(title: String, sub: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    val p = LocalCx.current
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { onChange(!checked) }.padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            if (sub != null) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(title, fontSize = 14.sp, color = p.textPrimary)
+            if (sub != null) Text(sub, fontSize = 12.sp, lineHeight = 16.sp, color = p.textMuted)
         }
         Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onChange)
+        CxToggle(checked, onChange)
     }
 }
 
 @Composable
 fun KeyValue(key: String, value: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-        Text(key, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(96.dp))
-        Text(value, style = MaterialTheme.typography.bodySmall)
+        Text(key, fontSize = 12.sp, color = LocalCx.current.textMuted, modifier = Modifier.width(96.dp))
+        Text(value, fontSize = 12.sp, color = LocalCx.current.textPrimary)
+    }
+}
+
+/** Primary settings button (accent blue, radius 8). */
+@Composable
+fun CxButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable RowScope.() -> Unit) {
+    val p = LocalCx.current
+    CxButtonBase(onClick, modifier, enabled, p.blue, p.onPrimary, content)
+}
+
+/** Secondary settings button (bg/elevated, text/secondary). */
+@Composable
+fun CxOutlinedButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable RowScope.() -> Unit) {
+    val p = LocalCx.current
+    CxButtonBase(onClick, modifier, enabled, p.bgElevated, p.textPrimary, content)
+}
+
+@Composable
+private fun CxButtonBase(onClick: () -> Unit, modifier: Modifier, enabled: Boolean, bg: Color, fg: Color, content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier.padding(vertical = 4.dp).alpha(if (enabled) 1f else 0.5f).heightIn(min = 38.dp).clip(RoundedCornerShape(8.dp)).background(bg)
+            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        CompositionLocalProvider(
+            LocalContentColor provides fg,
+            LocalTextStyle provides LocalTextStyle.current.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+        ) { content() }
     }
 }

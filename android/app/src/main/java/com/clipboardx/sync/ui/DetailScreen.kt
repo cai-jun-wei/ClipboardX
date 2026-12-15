@@ -10,40 +10,41 @@ import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -56,12 +57,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.clipboardx.core.ClipKind
 import com.clipboardx.core.FilterTab
 import com.clipboardx.core.Inspector
@@ -77,6 +82,7 @@ import com.clipboardx.sync.tr
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -85,118 +91,466 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
-/** Smart previews (desktop `history/preview.rs`): color, URL, JSON, code, timestamp, JWT, Base64, image. */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+/** Everything the preview card can ask its host to do (desktop `PreviewCallbacks`). */
+data class DetailCallbacks(
+    val onBack: (() -> Unit)? = null,
+    val copy: (plain: Boolean) -> Unit = {},
+    val copyAndReturn: () -> Unit = {},
+    val copySnippet: (key: String, text: String) -> Unit = { _, _ -> },
+    val toggleFavorite: () -> Unit = {},
+    val togglePin: () -> Unit = {},
+    val editAlias: () -> Unit = {},
+    val editGroup: () -> Unit = {},
+    val editContent: () -> Unit = {},
+    val delete: () -> Unit = {},
+    val shareImage: () -> Unit = {},
+    val saveImage: () -> Unit = {},
+    val openUrl: (String) -> Unit = {},
+)
+
+/** Full-screen detail on phones: same card as the desktop right pane. */
 @Composable
-fun DetailScreen(id: Long, onBack: () -> Unit) {
+fun DetailScreen(id: Long, onBack: () -> Unit, onCopyAndReturn: () -> Unit = {}) {
+    Box(Modifier.fillMaxSize().background(LocalCx.current.bgSurface).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        DetailPane(id, onBack = onBack, onCopyAndReturn = onCopyAndReturn, onDeleted = onBack, modifier = Modifier.fillMaxSize())
+    }
+}
+
+/** Loads one item and wires the preview card to the repository (phone screen and tablet right pane). */
+@Composable
+fun DetailPane(
+    id: Long,
+    onBack: (() -> Unit)?,
+    onCopyAndReturn: () -> Unit,
+    onDeleted: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val entity by App.history.observe(id).collectAsState(initial = null)
+    val entity by remember(id) { App.history.observe(id) }.collectAsState(initial = null)
+    val groups by App.history.groups.collectAsState(initial = emptyList())
     val e = entity
     var full by remember(id) { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf(false) }
+    var aliasOpen by remember { mutableStateOf(false) }
+    var groupOpen by remember { mutableStateOf(false) }
+    var done by remember(id) { mutableStateOf<String?>(null) }
     LaunchedEffect(e?.id, e?.payloadInline) {
         if (e != null) full = withContext(Dispatchers.IO) { App.history.fullText(e) }
     }
+    LaunchedEffect(done) {
+        if (done != null) { delay(1500); done = null }
+    }
+    if (e == null) {
+        DetailIdle(modifier)
+        return
+    }
+    val cb = DetailCallbacks(
+        onBack = onBack,
+        copy = { plain ->
+            scope.launch {
+                if (ClipActions.copy(context, e, plain)) {
+                    done = if (plain) "plain" else "copy"
+                    App.toast(I18n.t("preview.copied"))
+                }
+            }
+        },
+        copyAndReturn = {
+            scope.launch { if (ClipActions.copy(context, e)) { App.toast(I18n.t("preview.copied")); onCopyAndReturn() } }
+        },
+        copySnippet = { key, text -> ClipActions.copyText(context, text); done = key; App.toast(I18n.t("preview.copied")) },
+        toggleFavorite = { scope.launch { App.history.toggleFavorite(e.id) } },
+        togglePin = { scope.launch { if (e.pinOrder != null) App.history.unpin(e.id) else App.history.pin(e.id, FilterTab.All) } },
+        editAlias = { aliasOpen = true },
+        editGroup = { groupOpen = true },
+        editContent = { editing = true },
+        delete = { scope.launch { App.history.delete(listOf(e.id)); onDeleted() } },
+        shareImage = { scope.launch { ClipActions.shareImage(context, e) } },
+        saveImage = {
+            scope.launch {
+                if (ClipActions.saveImage(context, e)) { done = "save"; App.toast(I18n.t("preview.saved")) }
+            }
+        },
+        openUrl = { url -> runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } },
+    )
+    DetailContent(e, full ?: e.previewText, groups.firstOrNull { it.id == e.groupId }?.name, done, cb, modifier)
 
-    Scaffold(topBar = {
-        TopAppBar(
-            title = { Text(e?.let { SmartSubtype.parse(it.subtype).badge(ClipKind.parse(it.kind) ?: ClipKind.Text) } ?: "") },
-            navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("settings.back")) } },
-            actions = {
-                if (e != null) {
-                    IconButton(onClick = { scope.launch { App.history.toggleFavorite(e.id) } }) {
-                        Icon(if (e.isFavorite) Icons.Default.Star else Icons.Default.StarBorder, null, tint = if (e.isFavorite) LocalExtraColors.current.amber else MaterialTheme.colorScheme.onSurface)
-                    }
-                    IconButton(onClick = { scope.launch { if (e.pinOrder != null) App.history.unpin(e.id) else App.history.pin(e.id, FilterTab.All) } }) {
-                        Icon(if (e.pinOrder != null) Icons.Default.PushPin else Icons.Outlined.PushPin, null)
-                    }
-                    IconButton(onClick = { scope.launch { App.history.delete(listOf(e.id)); onBack() } }) { Icon(Icons.Default.Delete, tr("preview.delete")) }
-                }
-            },
-        )
-    }) { pad ->
-        if (e == null) return@Scaffold
-        val kind = ClipKind.parse(e.kind) ?: ClipKind.Text
-        val subtype = SmartSubtype.parse(e.subtype)
-        val meta = remember(e.metaJson) { runCatching { JSONObject(e.metaJson) }.getOrNull() ?: JSONObject() }
-        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-            AliasEditor(e)
-            Spacer(Modifier.height(12.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AssistChip(onClick = { scope.launch { if (ClipActions.copy(context, e)) App.toast(I18n.t("preview.copied")) } }, label = { Text(tr("preview.copy")) })
-                if (kind == ClipKind.RichText || kind == ClipKind.Files) {
-                    AssistChip(onClick = { scope.launch { if (ClipActions.copy(context, e, plain = true)) App.toast(I18n.t("preview.copied")) } }, label = { Text(tr("preview.copy_plain")) })
-                }
-                if (kind == ClipKind.Image) {
-                    AssistChip(onClick = { scope.launch { ClipActions.shareImage(context, e) } }, label = { Text(tr("preview.share")) })
-                }
-                if (kind == ClipKind.Text) AssistChip(onClick = { editing = true }, label = { Text(tr("preview.edit")) })
-            }
-            Spacer(Modifier.height(12.dp))
-            when {
-                kind == ClipKind.Image -> ImagePreview(e)
-                kind == ClipKind.Files -> FilesPreview(e)
-                kind == ClipKind.RichText -> RichPreview(e, full ?: e.searchText)
-                else -> TextPreview(subtype, e.detectedLang, full ?: e.previewText, meta.optString("color_hex").takeIf { it.startsWith("#") })
-            }
-            Spacer(Modifier.height(16.dp))
-            InfoBlock(e, meta)
+    if (editing) EditContentDialog(full ?: "", onDismiss = { editing = false })
+    if (aliasOpen) {
+        TextPromptDialog(tr("context_menu.edit_alias"), e.alias, tr("preview.alias_placeholder"), onDismiss = { aliasOpen = false }) { v ->
+            aliasOpen = false
+            scope.launch { App.history.setAlias(e.id, v) }
         }
     }
-
-    if (editing && e != null) {
-        var text by remember { mutableStateOf(full ?: "") }
-        AlertDialog(
-            onDismissRequest = { editing = false },
-            title = { Text(tr("preview.edit")) },
-            text = { OutlinedTextField(text, { text = it }, minLines = 6, modifier = Modifier.heightIn(max = 360.dp), textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    editing = false
-                    scope.launch {
-                        Capture.save(ClipPayload.Text(text), "ClipboardX", send = false)
-                        App.toast(I18n.t("toast.saved"))
-                    }
-                }) { Text(tr("preview.save_as_new")) }
-            },
-            dismissButton = { TextButton(onClick = { editing = false }) { Text(tr("common.cancel")) } },
-        )
+    if (groupOpen) {
+        GroupPickerDialog(groups, e.groupId, onDismiss = { groupOpen = false }) { gid ->
+            groupOpen = false
+            scope.launch { App.history.assignGroup(e.id, gid) }
+        }
     }
 }
 
+/** Desktop "编辑内容": edits the text and saves it as a new history item. */
 @Composable
-private fun AliasEditor(e: ClipEntity) {
+fun EditContentDialog(initial: String, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var alias by remember(e.id) { mutableStateOf(e.alias) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(alias, { alias = it }, label = { Text(tr("preview.alias")) }, placeholder = { Text(tr("preview.alias_placeholder")) }, singleLine = true, modifier = Modifier.weight(1f))
-        if (alias != e.alias) TextButton(onClick = { scope.launch { App.history.setAlias(e.id, alias) } }) { Text(tr("preview.alias_save")) }
+    var text by remember { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = LocalCx.current.bgSurface,
+        title = { Text(tr("preview.edit")) },
+        text = {
+            OutlinedTextField(
+                text, { text = it }, minLines = 6, modifier = Modifier.heightIn(max = 360.dp),
+                textStyle = androidx.compose.ui.text.TextStyle(fontFamily = MonoFont, fontSize = 13.sp, color = LocalCx.current.textPrimary),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onDismiss()
+                scope.launch {
+                    Capture.save(ClipPayload.Text(text), "ClipboardX", send = false)
+                    App.toast(I18n.t("toast.saved"))
+                }
+            }) { Text(tr("preview.save_as_new")) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("common.cancel")) } },
+    )
+}
+
+/** Empty right pane (desktop `preview.idle_*` with the CX badge). */
+@Composable
+fun DetailIdle(modifier: Modifier = Modifier, title: String = tr("preview.idle_title_phone"), hint: String = tr("preview.idle_hint_phone")) {
+    val p = LocalCx.current
+    Column(modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(p.bgElevated), contentAlignment = Alignment.Center) {
+            Text("CX", fontFamily = MonoFont, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = p.blue)
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = p.textPrimary, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(4.dp))
+        Text(hint, fontSize = 12.sp, color = p.textMuted, textAlign = TextAlign.Center)
+    }
+}
+
+/** Precomputed preview data (desktop `PreparedPreview`). */
+private class Prepared(val text: String, val formatted: String, val lines: List<String>, val chars: Int)
+
+private fun prepare(e: ClipEntity, text: String): Prepared {
+    val subtype = SmartSubtype.parse(e.subtype)
+    val formatted = if (subtype == SmartSubtype.Json) prettyJson(text) ?: text else text
+    return Prepared(text, formatted, formatted.lines(), text.length)
+}
+
+/** Stateless preview card: header meta + chips, smart body, bottom action bar. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun DetailContent(
+    e: ClipEntity,
+    text: String,
+    groupName: String?,
+    doneKey: String?,
+    cb: DetailCallbacks,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalCx.current
+    val kind = ClipKind.parse(e.kind) ?: ClipKind.Text
+    val subtype = SmartSubtype.parse(e.subtype)
+    val meta = remember(e.metaJson) { runCatching { JSONObject(e.metaJson) }.getOrNull() ?: JSONObject() }
+    val prep = remember(e.id, text) { prepare(e, text) }
+    var actualSize by remember(e.id) { mutableStateOf(false) }
+    var folded by remember(e.id) { mutableStateOf<Set<Int>>(emptySet()) }
+    val isCode = kind != ClipKind.Image && kind != ClipKind.Files && (subtype == SmartSubtype.Json || subtype == SmartSubtype.Code)
+    val foldBlocks = remember(prep) {
+        if (subtype == SmartSubtype.Json && prep.lines.size in 3..4000) jsonFoldBlocks(prep.lines) else emptyMap()
+    }
+
+    Column(modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 10.dp).testTag("detail")) {
+        // ---- header (desktop render_clean_top_meta) ----
+        val (label, dot) = kindLabel(kind, subtype)
+        val alias = e.alias.trim()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            cb.onBack?.let { back ->
+                CxIconButton(AppIcon.Back, onClick = back, tint = p.textSecondary, contentDescription = tr("settings.back"))
+                Spacer(Modifier.width(4.dp))
+            }
+            CxDot(dot)
+            Spacer(Modifier.width(7.dp))
+            Text(
+                alias.ifEmpty { label },
+                fontSize = 15.sp,
+                fontWeight = if (alias.isNotEmpty()) FontWeight.Bold else FontWeight.Medium,
+                color = p.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (alias.isEmpty()) {
+                Spacer(Modifier.width(6.dp))
+                Text("· ${e.sourceAppName ?: "System"}", fontSize = 13.sp, color = p.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            }
+            if (groupName != null) {
+                Spacer(Modifier.width(6.dp))
+                CxChip(groupName, onClick = cb.editGroup, bg = p.blueSoft, fg = p.blue)
+            }
+            Spacer(Modifier.weight(1f))
+            CxIconButton(
+                vector = if (e.pinOrder != null) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                onClick = cb.togglePin,
+                tint = if (e.pinOrder != null) p.blue else p.textMuted,
+                bg = if (e.pinOrder != null) p.blueSoft else androidx.compose.ui.graphics.Color.Transparent,
+                contentDescription = tr(if (e.pinOrder != null) "context_menu.unpin" else "context_menu.pin"),
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        val metric = when {
+            isCode -> tr("preview.lines_metric", "count" to prep.lines.size)
+            (kind == ClipKind.Text || kind == ClipKind.RichText) && subtype != SmartSubtype.Color -> "${prep.chars} ch"
+            else -> HistoryRepository.formatBytes(e.byteSize)
+        }
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text("${formatClipTime(e.updatedAt)} · $metric", fontSize = 12.sp, color = p.textMuted, modifier = Modifier.align(Alignment.CenterVertically).padding(end = 4.dp))
+            when {
+                kind == ClipKind.Image -> {
+                    CxChip(tr(if (actualSize) "preview.actual_scale" else "preview.fit_scale"), onClick = { actualSize = !actualSize })
+                    CxChip(if (doneKey == "save") tr("preview.saved") else tr("preview.save_png"), onClick = cb.saveImage, done = doneKey == "save")
+                    CxChip(tr("preview.share"), onClick = cb.shareImage)
+                }
+                isCode -> {
+                    if (foldBlocks.isNotEmpty()) {
+                        CxChip(tr("preview.fold_all"), onClick = { folded = foldBlocks.keys.filter { it > 0 }.toSet().ifEmpty { foldBlocks.keys } }, bg = androidx.compose.ui.graphics.Color.Transparent, fg = p.textMuted)
+                        CxChip(tr("preview.unfold_all"), onClick = { folded = emptySet() }, bg = androidx.compose.ui.graphics.Color.Transparent, fg = p.textMuted)
+                    }
+                    val key = "top-code"
+                    CxChip(
+                        if (doneKey == key) tr("preview.copied") else tr(if (subtype == SmartSubtype.Json) "preview.copy_formatted" else "preview.copy"),
+                        onClick = { cb.copySnippet(key, prep.formatted) },
+                        done = doneKey == key,
+                    )
+                }
+                subtype == SmartSubtype.Url && kind != ClipKind.Files -> {
+                    val key = "top-url"
+                    CxChip(
+                        if (doneKey == key) tr("preview.copied") else tr("url.copy_clean"),
+                        onClick = { cb.copySnippet(key, Inspector.stripTrackingParams(prep.text.trim())) },
+                        done = doneKey == key,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+
+        // ---- body (desktop render_main_section) ----
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                kind == ClipKind.Image -> ImageMain(e, meta, actualSize, doneKey, cb)
+                kind == ClipKind.Files -> ScrollBody { FilesMain(e) }
+                isCode -> CodeMain(e, subtype, prep, foldBlocks, folded, { folded = it })
+                kind == ClipKind.RichText -> ScrollBody { RichMain(e, prep.text) }
+                else -> ScrollBody { TextMain(subtype, prep.text, meta.optString("color_hex").takeIf { it.startsWith("#") }, doneKey, cb) }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+
+        // ---- action bar (desktop render_clean_action_bar) ----
+        ActionBar(e, kind, subtype, prep.text, doneKey, cb)
     }
 }
 
 @Composable
-private fun CodeBox(text: String, maxHeight: Int = 420) {
-    SelectionContainer {
-        Box(
-            Modifier.fillMaxWidth().heightIn(max = maxHeight.dp).clip(RoundedCornerShape(10.dp))
-                .background(LocalExtraColors.current.code).verticalScroll(rememberScrollState())
-                .horizontalScroll(rememberScrollState()).padding(12.dp),
-        ) {
-            Text(text, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+private fun ScrollBody(content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), content = content)
+}
+
+@Composable
+private fun ActionBar(e: ClipEntity, kind: ClipKind, subtype: SmartSubtype, text: String, doneKey: String?, cb: DetailCallbacks) {
+    val p = LocalCx.current
+    val editable = kind == ClipKind.Text || kind == ClipKind.RichText
+    val isUrl = editable && subtype == SmartSubtype.Url
+    val showPlain = kind == ClipKind.RichText || subtype == SmartSubtype.Json || subtype == SmartSubtype.Code
+    val left: @Composable () -> Unit = {
+        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            CxTextAction(tr(if (e.isFavorite) "footer.favorited_state" else "footer.favorite"), if (e.isFavorite) p.amber else p.textMuted, cb.toggleFavorite, Modifier.testTag("act-favorite"))
+            CxTextAction(tr("preview.alias"), if (e.alias.isNotBlank()) p.textPrimary else p.textMuted, cb.editAlias)
+            CxTextAction(tr("groups.filter_btn"), if (e.groupId != null) p.blue else p.textMuted, cb.editGroup)
+            if (editable) CxTextAction(tr("preview.edit"), p.textMuted, cb.editContent)
+            CxTextAction(tr("preview.delete"), p.textMuted, cb.delete, Modifier.testTag("act-delete"))
+        }
+    }
+    val right: @Composable () -> Unit = {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            when {
+                isUrl -> CxSecondaryButton(tr("url.open_browser"), { cb.openUrl(text.trim()) })
+                showPlain -> CxSecondaryButton(if (doneKey == "plain") tr("preview.copied") + " ✓" else tr("footer.paste_plain"), { cb.copy(true) })
+            }
+            CxSecondaryButton(if (doneKey == "copy") tr("preview.copied") + " ✓" else tr("preview.copy"), { cb.copy(false) }, Modifier.testTag("act-copy"))
+            CxPrimaryButton(tr("footer.copy_return"), cb.copyAndReturn, Modifier.testTag("act-copy-return"))
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth >= 560.dp) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { left() }
+                right()
+            }
+        } else {
+            Column(Modifier.fillMaxWidth()) {
+                left()
+                Spacer(Modifier.height(4.dp))
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { right() }
+            }
         }
     }
 }
 
+/** Code / JSON well with line-number gutter, lexical colors and (JSON) fold chevrons. */
 @Composable
-private fun PlainBox(text: String) {
+private fun CodeMain(
+    e: ClipEntity,
+    subtype: SmartSubtype,
+    prep: Prepared,
+    blocks: Map<Int, FoldBlock>,
+    folded: Set<Int>,
+    onFold: (Set<Int>) -> Unit,
+) {
+    val p = LocalCx.current
+    val isJson = subtype == SmartSubtype.Json
+    val rows = remember(prep, blocks, folded) { visibleFoldLines(prep.lines, blocks, folded) }
+    val digits = prep.lines.size.toString().length
+    Column(Modifier.fillMaxSize()) {
+        SelectionContainer(Modifier.weight(1f)) {
+            LazyColumn(
+                Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)).background(p.bgCode).testTag("code-well"),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 9.dp),
+            ) {
+                items(rows, key = { it.number }) { line ->
+                    Row {
+                        Text(
+                            line.number.toString(),
+                            fontFamily = MonoFont, fontSize = 11.sp, lineHeight = 18.sp, color = p.textMuted, textAlign = TextAlign.End,
+                            modifier = Modifier.widthIn(min = (digits * 7 + 2).dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        if (blocks.isNotEmpty()) {
+                            Box(Modifier.size(width = 14.dp, height = 18.dp), contentAlignment = Alignment.Center) {
+                                val b = line.block
+                                if (b != null) {
+                                    Icon(
+                                        if (line.folded) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.Default.KeyboardArrowDown,
+                                        null,
+                                        Modifier.size(14.dp).clickable { onFold(if (line.folded) folded - b.open else folded + b.open) },
+                                        tint = p.textMuted,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(2.dp))
+                        }
+                        val styled = remember(line.text, p) { highlightCode(line.text, isJson, p) }
+                        Text(styled, fontFamily = MonoFont, fontSize = 12.sp, lineHeight = 18.sp, color = p.textPrimary, modifier = Modifier.weight(1f))
+                        val fb = line.block
+                        if (line.folded && fb != null) {
+                            val b: FoldBlock = fb
+                            Text(
+                                tr(if (b.isObject) "preview.fold_keys" else "preview.fold_items", "count" to b.children),
+                                fontSize = 11.sp, lineHeight = 18.sp, color = p.textMuted, modifier = Modifier.padding(start = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(7.dp))
+        Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            CxChip(
+                if (isJson) "JSON · UTF-8" else (e.detectedLang ?: "code").uppercase(),
+                bg = if (isJson) p.greenSoft else p.purpleSoft,
+                fg = if (isJson) p.green else p.purple,
+                mono = true, bold = true,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                if (isJson) tr("preview.json_hint", "chars" to prep.chars) else tr("preview.code_hint", "lines" to prep.lines.size, "chars" to prep.chars),
+                fontSize = 12.sp, color = p.textMuted,
+            )
+        }
+    }
+}
+
+/** Image preview, size meta and the OCR well (desktop `render_image_main`). */
+@Composable
+private fun ImageMain(e: ClipEntity, meta: JSONObject, actualSize: Boolean, doneKey: String?, cb: DetailCallbacks) {
+    val p = LocalCx.current
+    var scale by remember(e.id) { mutableFloatStateOf(1f) }
+    var offset by remember(e.id) { mutableStateOf(Offset.Zero) }
+    val state = rememberTransformableState { zoom, pan, _ ->
+        scale = (scale * zoom).coerceIn(1f, 8f)
+        offset = if (scale == 1f && !actualSize) Offset.Zero else offset + pan
+    }
+    val ocr = e.ocrText.trim()
+    Column(Modifier.fillMaxSize()) {
+        Box(
+            Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.bgCode).transformable(state).testTag("image-well"),
+            contentAlignment = Alignment.Center,
+        ) {
+            BlobImage(
+                e.blobRef,
+                Modifier.fillMaxSize().padding(8.dp).clip(RoundedCornerShape(7.dp))
+                    .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y),
+                maxEdge = 2048,
+                contentScale = if (actualSize) ContentScale.None else ContentScale.Fit,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        val w = meta.optInt("width"); val h = meta.optInt("height")
+        val fmt = meta.optString("format").ifEmpty { "PNG" }
+        Text(
+            if (w > 0) "$fmt $w × $h · ${HistoryRepository.formatBytes(e.byteSize)}" else "$fmt · ${HistoryRepository.formatBytes(e.byteSize)}",
+            fontSize = 12.sp, color = p.textMuted, modifier = Modifier.align(Alignment.CenterHorizontally),
+        )
+        if (ocr.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Column(Modifier.fillMaxWidth().heightIn(max = 200.dp).clip(RoundedCornerShape(10.dp)).background(p.bgCode).padding(horizontal = 12.dp, vertical = 9.dp).testTag("ocr-well")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CxChip("OCR · " + tr("preview.ocr_done_tag"), bg = p.purpleSoft, fg = p.purple, bold = true)
+                    Spacer(Modifier.width(6.dp))
+                    Text(tr("preview.ocr_char_count", "count" to ocr.length), fontSize = 11.sp, color = p.textMuted, modifier = Modifier.weight(1f))
+                    CxChip(if (doneKey == "ocr") tr("preview.copied") else tr("preview.ocr_copy"), onClick = { cb.copySnippet("ocr", ocr) }, done = doneKey == "ocr")
+                }
+                Spacer(Modifier.height(6.dp))
+                SelectionContainer {
+                    Text(ocr, fontSize = 13.sp, lineHeight = 19.sp, color = p.textPrimary, modifier = Modifier.verticalScroll(rememberScrollState()))
+                }
+            }
+        }
+    }
+}
+
+/** Monospace or plain text well on bg/code. */
+@Composable
+private fun Well(text: String, mono: Boolean = false, maxHeight: Int? = null) {
+    val p = LocalCx.current
     SelectionContainer {
         Text(
             text,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceContainerLow).padding(12.dp),
+            fontFamily = if (mono) MonoFont else null,
+            fontSize = if (mono) 12.sp else 14.sp,
+            lineHeight = if (mono) 18.sp else 21.sp,
+            color = p.textPrimary,
+            modifier = Modifier.fillMaxWidth().let { if (maxHeight != null) it.heightIn(max = maxHeight.dp) else it }
+                .clip(RoundedCornerShape(10.dp)).background(p.bgCode)
+                .let { if (maxHeight != null) it.verticalScroll(rememberScrollState()) else it }
+                .padding(12.dp),
         )
     }
+}
+
+@Composable
+private fun WellLabel(text: String) {
+    Text(text, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = LocalCx.current.textSecondary, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
 }
 
 fun prettyJson(raw: String): String? = runCatching {
@@ -211,66 +565,61 @@ fun formatInstant(ms: Long, utc: Boolean = false): String =
     SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.ROOT).apply { if (utc) timeZone = TimeZone.getTimeZone("UTC") }.format(Date(ms)) +
         if (utc) " UTC" else " " + TimeZone.getDefault().getDisplayName(false, TimeZone.SHORT)
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TextPreview(subtype: SmartSubtype, lang: String?, text: String, colorHex: String?) {
-    val context = LocalContext.current
+private fun CopyRow(key: String, value: String, doneKey: String?, cb: DetailCallbacks, keyWidth: Int = 96) {
+    val p = LocalCx.current
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { cb.copySnippet("kv-$key-$value", value) }.padding(horizontal = 6.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (key.isNotEmpty()) Text(key, fontSize = 12.sp, color = p.textMuted, modifier = Modifier.width(keyWidth.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(value, fontFamily = MonoFont, fontSize = 12.sp, color = p.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        if (doneKey == "kv-$key-$value") Text("✓", color = p.green, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun TextMain(subtype: SmartSubtype, text: String, colorHex: String?, doneKey: String?, cb: DetailCallbacks) {
+    val p = LocalCx.current
     when (subtype) {
         SmartSubtype.Color -> {
             val hex = colorHex ?: Inspector.parseHexColorNormalized(text)
             val color = hex?.let { parseColor(it) }
             if (color != null && hex != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(72.dp).clip(RoundedCornerShape(12.dp)).background(color))
-                    Spacer(Modifier.width(16.dp))
-                    Column {
-                        val v = hex.removePrefix("#").toLong(16)
-                        val r = (v shr 16) and 0xFF; val g = (v shr 8) and 0xFF; val b = v and 0xFF
-                        for (s in listOf(hex, "rgb($r, $g, $b)", text.trim())) {
-                            Text(s, fontFamily = FontFamily.Monospace, modifier = Modifier.clickable { ClipActions.copyText(context, s); App.toast(I18n.t("preview.copied")) }.padding(vertical = 4.dp))
-                        }
-                    }
+                Box(Modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(10.dp)).background(color))
+                Spacer(Modifier.height(8.dp))
+                Text(hex.uppercase(), fontSize = 22.sp, fontWeight = FontWeight.Bold, fontFamily = MonoFont, color = p.textPrimary)
+                Spacer(Modifier.height(4.dp))
+                val v = hex.removePrefix("#").take(6).toLong(16)
+                val r = (v shr 16) and 0xFF; val g = (v shr 8) and 0xFF; val b = v and 0xFF
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.bgCode).padding(4.dp)) {
+                    CopyRow("HEX", hex, doneKey, cb, 56)
+                    CopyRow("RGB", "rgb($r, $g, $b)", doneKey, cb, 56)
+                    if (text.trim() != hex) CopyRow(tr("preview.source"), text.trim(), doneKey, cb, 56)
                 }
-            } else PlainBox(text)
+            } else Well(text)
         }
         SmartSubtype.Url -> {
             val url = text.trim()
-            PlainBox(url)
-            Spacer(Modifier.height(8.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AssistChip(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }, label = { Text(tr("url.open_browser")) })
-                AssistChip(onClick = { ClipActions.copyText(context, Inspector.stripTrackingParams(url)); App.toast(I18n.t("preview.copied")) }, label = { Text(tr("url.copy_clean")) })
-            }
+            Well(url, mono = true)
             val params = remember(url) { runCatching { Uri.parse(url).let { u -> u.queryParameterNames.map { it to (u.getQueryParameter(it) ?: "") } } }.getOrDefault(emptyList()) }
             if (params.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
-                Text(tr("preview.url_params_title"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                for ((k, v) in params) {
-                    Row(Modifier.fillMaxWidth().clickable { ClipActions.copyText(context, v); App.toast(I18n.t("preview.copied")) }.padding(vertical = 4.dp)) {
-                        Text(k, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary, modifier = Modifier.width(120.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(v, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
+                WellLabel(tr("preview.url_params_title"))
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.bgCode).padding(4.dp)) {
+                    for ((k, v) in params) CopyRow(k, v, doneKey, cb, 110)
                 }
             }
-        }
-        SmartSubtype.Json -> {
-            val pretty = remember(text) { prettyJson(text) ?: text }
-            CodeBox(pretty)
-            Spacer(Modifier.height(8.dp))
-            AssistChip(onClick = { ClipActions.copyText(context, pretty); App.toast(I18n.t("preview.copied")) }, label = { Text(tr("preview.copy_formatted")) })
-        }
-        SmartSubtype.Code -> {
-            if (lang != null) Text(lang, style = MaterialTheme.typography.labelMedium, color = LocalExtraColors.current.purple)
-            CodeBox(text)
         }
         SmartSubtype.Timestamp -> {
             val v = text.trim().toLongOrNull() ?: 0L
             val ms = if (text.trim().length == 10) v * 1000 else v
-            PlainBox(text.trim())
+            Well(text.trim(), mono = true)
             Spacer(Modifier.height(8.dp))
-            KeyValue(tr("preview.local_time"), formatInstant(ms))
-            KeyValue(tr("preview.utc_time"), formatInstant(ms, utc = true))
-            KeyValue("", relativeTime(ms))
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.bgCode).padding(4.dp)) {
+                CopyRow(tr("preview.local_time"), formatInstant(ms), doneKey, cb)
+                CopyRow(tr("preview.utc_time"), formatInstant(ms, utc = true), doneKey, cb)
+                CopyRow("", relativeTime(ms), doneKey, cb)
+            }
         }
         SmartSubtype.Jwt -> {
             val parts = text.trim().split('.')
@@ -279,24 +628,21 @@ private fun TextPreview(subtype: SmartSubtype, lang: String?, text: String, colo
             val exp = payload?.let { runCatching { JSONObject(it).optLong("exp", 0L) }.getOrNull() } ?: 0L
             if (exp > 0) {
                 val expired = exp * 1000 < System.currentTimeMillis()
-                Text(
+                CxChip(
                     tr(if (expired) "preview.jwt_expired" else "preview.jwt_valid") + " · exp " + formatInstant(exp * 1000),
-                    color = if (expired) MaterialTheme.colorScheme.error else LocalExtraColors.current.green,
-                    style = MaterialTheme.typography.labelMedium,
+                    bg = if (expired) p.red.copy(alpha = 0.12f) else p.greenSoft, fg = if (expired) p.red else p.green,
                 )
-                Spacer(Modifier.height(6.dp))
             }
-            Text(tr("preview.jwt_header"), style = MaterialTheme.typography.labelMedium)
-            CodeBox(header?.let { prettyJson(it) ?: it } ?: "?", 200)
-            Spacer(Modifier.height(8.dp))
-            Text(tr("preview.jwt_payload"), style = MaterialTheme.typography.labelMedium)
+            WellLabel(tr("preview.jwt_header"))
+            Well(header?.let { prettyJson(it) ?: it } ?: "?", mono = true, maxHeight = 200)
+            WellLabel(tr("preview.jwt_payload"))
             val pp = payload?.let { prettyJson(it) ?: it } ?: "?"
-            CodeBox(pp)
+            Well(pp, mono = true)
             Spacer(Modifier.height(8.dp))
-            AssistChip(onClick = { ClipActions.copyText(context, pp); App.toast(I18n.t("preview.copied")) }, label = { Text(tr("preview.copy_decoded")) })
+            CxChip(if (doneKey == "jwt") tr("preview.copied") else tr("preview.copy_decoded"), onClick = { cb.copySnippet("jwt", pp) }, done = doneKey == "jwt")
         }
         SmartSubtype.Base64 -> {
-            CodeBox(text, 160)
+            Well(text, mono = true, maxHeight = 160)
             val decoded = remember(text) {
                 val body = Inspector.parseDataImageUri(text.trim())?.second ?: text.trim()
                 Inspector.decodeStandardB64(body.take(64 * 1024))?.let { b ->
@@ -304,63 +650,41 @@ private fun TextPreview(subtype: SmartSubtype, lang: String?, text: String, colo
                 }
             }
             if (decoded != null) {
+                WellLabel(tr("preview.decoded"))
+                Well(decoded, mono = true, maxHeight = 240)
                 Spacer(Modifier.height(8.dp))
-                Text(tr("preview.decoded"), style = MaterialTheme.typography.labelMedium)
-                CodeBox(decoded, 240)
-                AssistChip(onClick = { ClipActions.copyText(context, decoded); App.toast(I18n.t("preview.copied")) }, label = { Text(tr("preview.copy_decoded")) })
+                CxChip(if (doneKey == "b64") tr("preview.copied") else tr("preview.copy_decoded"), onClick = { cb.copySnippet("b64", decoded) }, done = doneKey == "b64")
             }
         }
-        SmartSubtype.Plain -> PlainBox(text)
+        SmartSubtype.Json, SmartSubtype.Code, SmartSubtype.Plain -> Well(text)
     }
 }
 
 @Composable
-private fun ImagePreview(e: ClipEntity) {
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-    val state = rememberTransformableState { zoom, pan, _ ->
-        scale = (scale * zoom).coerceIn(1f, 8f)
-        offset = if (scale == 1f) androidx.compose.ui.geometry.Offset.Zero else offset + pan
-    }
-    Box(Modifier.fillMaxWidth().height(360.dp).clip(RoundedCornerShape(10.dp)).background(LocalExtraColors.current.code).transformable(state)) {
-        BlobImage(
-            e.blobRef,
-            Modifier.fillMaxSize().graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y),
-            maxEdge = 2048,
-            contentScale = ContentScale.Fit,
-        )
-    }
-}
-
-@Composable
-private fun FilesPreview(e: ClipEntity) {
+private fun FilesMain(e: ClipEntity) {
     val paths = remember(e.payloadInline) {
         runCatching { org.json.JSONArray(e.payloadInline ?: "[]").let { a -> (0 until a.length()).map { a.getString(it) } } }.getOrDefault(emptyList())
     }
-    for (p in paths) PlainBox(p)
-    Spacer(Modifier.height(6.dp))
-    Text(tr("preview.files_note"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-}
-
-@Composable
-private fun RichPreview(e: ClipEntity, plain: String) {
-    val html = remember(e.payloadInline) { runCatching { JSONObject(e.payloadInline ?: "{}").optString("html") }.getOrNull().orEmpty() }
-    PlainBox(plain)
-    if (html.isNotEmpty()) {
-        Spacer(Modifier.height(8.dp))
-        Text(tr("preview.html"), style = MaterialTheme.typography.labelMedium)
-        CodeBox(html, 240)
+    val p = LocalCx.current
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.bgCode).padding(6.dp)) {
+        for (path in paths) {
+            Row(Modifier.padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                CxIcon(AppIcon.File, 15.dp, p.textMuted)
+                Spacer(Modifier.width(8.dp))
+                SelectionContainer { Text(path, fontFamily = MonoFont, fontSize = 12.sp, color = p.textPrimary) }
+            }
+        }
     }
+    Spacer(Modifier.height(6.dp))
+    Text(tr("preview.files_note"), fontSize = 12.sp, color = p.textMuted)
 }
 
 @Composable
-private fun InfoBlock(e: ClipEntity, meta: JSONObject) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceContainerLow).padding(12.dp)) {
-        KeyValue(tr("preview.source"), e.sourceAppName ?: "—")
-        KeyValue(tr("preview.size"), HistoryRepository.formatBytes(e.byteSize))
-        KeyValue(tr("preview.time"), formatInstant(e.updatedAt))
-        if (meta.has("chars")) KeyValue(tr("preview.chars_lines"), "${meta.optInt("chars")} / ${meta.optInt("lines")}")
-        if (meta.has("width")) KeyValue("W × H", "${meta.optInt("width")} × ${meta.optInt("height")} · ${meta.optString("format")}")
-        KeyValue("SHA-256", e.contentHash.take(16) + "…")
+private fun RichMain(e: ClipEntity, plain: String) {
+    val html = remember(e.payloadInline) { runCatching { JSONObject(e.payloadInline ?: "{}").optString("html") }.getOrNull().orEmpty() }
+    Well(plain)
+    if (html.isNotEmpty()) {
+        WellLabel(tr("preview.html"))
+        Well(html, mono = true, maxHeight = 240)
     }
 }

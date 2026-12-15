@@ -10,7 +10,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
+import com.clipboardx.sync.R
 
 /** Desktop theme ids (`clipboardx_model::ThemeId`). */
 enum class ThemeId(val key: String, val displayName: String, val isDark: Boolean) {
@@ -102,6 +106,33 @@ data class ExtraColors(
     val muted: Color,
 )
 
+/** Every desktop palette token as a Compose color (desktop `ThemePalette`). */
+data class CxPalette(
+    val dark: Boolean,
+    val bgWindow: Color, val bgSurface: Color, val bgInput: Color, val bgElevated: Color,
+    val bgHover: Color, val bgSelected: Color, val bgCode: Color,
+    val textPrimary: Color, val textSecondary: Color, val textMuted: Color,
+    val blue: Color, val blueSoft: Color, val green: Color, val greenSoft: Color,
+    val amber: Color, val amberSoft: Color, val purple: Color, val purpleSoft: Color,
+    val red: Color, val onPrimary: Color,
+)
+
+fun ThemeTokens.palette(dark: Boolean) = CxPalette(
+    dark, c(bgWindow), c(bgSurface), c(bgInput), c(bgElevated), c(bgHover), c(bgSelected), c(bgCode),
+    c(textPrimary), c(textSecondary), c(textMuted),
+    c(accentBlue), c(accentBlueSoft), c(accentGreen), c(accentGreenSoft),
+    c(accentAmber), c(accentAmberSoft), c(accentPurple), c(accentPurpleSoft),
+    c(accentRed), c(accentOnPrimary),
+)
+
+val LocalCx = staticCompositionLocalOf { MINIMAL_LIGHT.palette(false) }
+
+/** Desktop monospace face (`assets/fonts/FiraCode-*`); UI text keeps the system CJK face (Noto Sans SC fallback). */
+val MonoFont = FontFamily(
+    Font(R.font.fira_code_regular, FontWeight.Normal),
+    Font(R.font.fira_code_medium, FontWeight.Medium),
+)
+
 val LocalExtraColors = staticCompositionLocalOf {
     ExtraColors(Color.Black, Color.Green, Color.Green, Color.Yellow, Color.Yellow, Color.Magenta, Color.Magenta, Color.Blue, Color.Gray)
 }
@@ -129,7 +160,7 @@ fun ThemeTokens.toColorScheme(dark: Boolean): ColorScheme {
         surfaceContainerLowest = c(bgWindow),
         surfaceContainerLow = c(bgSurface),
         surfaceContainer = c(bgSurface),
-        surfaceContainerHigh = c(bgElevated),
+        surfaceContainerHigh = c(bgSurface),
         surfaceContainerHighest = c(bgHover),
         surfaceBright = c(bgHover),
         surfaceDim = c(bgWindow),
@@ -158,6 +189,7 @@ fun ClipboardXTheme(mode: ThemeMode, darkTheme: ThemeId, lightTheme: ThemeId, fo
     val density = LocalDensity.current
     CompositionLocalProvider(
         LocalExtraColors provides extra,
+        LocalCx provides t.palette(dark),
         LocalDensity provides Density(density.density, density.fontScale * fontScale.factor),
     ) {
         MaterialTheme(colorScheme = t.toColorScheme(dark), content = content)

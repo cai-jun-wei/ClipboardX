@@ -25,7 +25,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -34,7 +33,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -51,6 +49,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -107,48 +115,121 @@ enum class SettingsSection(val i18nKey: String) {
     AboutUpdates("settings.nav.about_updates"),
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** Desktop settings-center glyph per section. */
+private val SettingsSection.icon: AppIcon
+    get() = when (this) {
+        SettingsSection.General -> AppIcon.Settings
+        SettingsSection.Appearance -> AppIcon.Eye
+        SettingsSection.VaultPrivacy -> AppIcon.Shield
+        SettingsSection.StorageBackup -> AppIcon.Download
+        SettingsSection.Sync -> AppIcon.Upload
+        SettingsSection.AboutUpdates -> AppIcon.CheckUpdate
+    }
+
+/**
+ * Settings center (desktop `settings/mod.rs`: left nav 164 + content card). Phones show the nav as
+ * its own page; wide screens show nav and content side by side.
+ */
 @Composable
-fun SettingsScreen(host: SettingsHost, onBack: () -> Unit) {
-    var section by rememberSaveable { mutableStateOf<SettingsSection?>(null) }
-    BackHandler { if (section != null) section = null else onBack() }
-    Scaffold(topBar = {
-        TopAppBar(
-            title = { Text(section?.let { tr(it.i18nKey) } ?: tr("settings.title")) },
-            navigationIcon = {
-                IconButton(onClick = { if (section != null) section = null else onBack() }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("settings.back"))
-                }
-            },
-        )
-    }) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-            when (section) {
-                null -> for (s in SettingsSection.entries) {
-                    ListItem(
-                        headlineContent = { Text(tr(s.i18nKey)) },
-                        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
-                        modifier = Modifier.clickable { section = s },
-                    )
-                    HorizontalDivider()
-                }
-                SettingsSection.General -> GeneralSection(host)
-                SettingsSection.Appearance -> AppearanceSection()
-                SettingsSection.VaultPrivacy -> VaultPrivacySection(host)
-                SettingsSection.StorageBackup -> StorageSection(host)
-                SettingsSection.Sync -> SyncSection(host)
-                SettingsSection.AboutUpdates -> AboutSection()
+fun SettingsScreen(host: SettingsHost, onBack: () -> Unit, initial: SettingsSection? = null) {
+    var section by rememberSaveable { mutableStateOf(initial) }
+    val cx = LocalCx.current
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        Modifier.fillMaxSize().background(cx.bgWindow).windowInsetsPadding(WindowInsets.safeDrawing),
+    ) {
+        val wide = maxWidth >= 720.dp
+        BackHandler { if (section != null && !wide) section = null else onBack() }
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                CxIconButton(AppIcon.Back, onClick = { if (section != null && !wide) section = null else onBack() }, contentDescription = tr("settings.back"))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (wide) tr("settings.title") else section?.let { tr(it.i18nKey) } ?: tr("settings.title"),
+                    fontSize = 17.sp, fontWeight = FontWeight.Bold, color = cx.textPrimary,
+                )
             }
-            Spacer(Modifier.height(32.dp))
+            if (wide) {
+                val current = section ?: SettingsSection.General
+                Row(Modifier.fillMaxSize().padding(start = 10.dp, end = 10.dp, bottom = 10.dp)) {
+                    Column(Modifier.width(200.dp)) {
+                        for (s in SettingsSection.entries) SettingsNavItem(s, s == current) { section = s }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    SettingsContent(current, host, Modifier.weight(1f))
+                }
+            } else {
+                when (val s = section) {
+                    null -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
+                        CxCard(Modifier.fillMaxWidth(), padding = PaddingValues(6.dp)) {
+                            for (it in SettingsSection.entries) SettingsNavItem(it, false, chevron = true) { section = it }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(tr("settings.about.version", "version" to BuildConfig.VERSION_NAME), fontSize = 12.sp, color = cx.textMuted, modifier = Modifier.padding(horizontal = 6.dp))
+                    }
+                    else -> SettingsContent(s, host, Modifier.fillMaxSize().padding(start = 10.dp, end = 10.dp, bottom = 10.dp))
+                }
+            }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SettingsNavItem(s: SettingsSection, active: Boolean, chevron: Boolean = false, onClick: () -> Unit) {
+    val cx = LocalCx.current
+    Row(
+        Modifier.fillMaxWidth().height(if (chevron) 48.dp else 40.dp).clip(RoundedCornerShape(8.dp))
+            .background(if (active) cx.bgSelected else androidx.compose.ui.graphics.Color.Transparent)
+            .clickable(onClick = onClick).padding(horizontal = 12.dp).testTag("nav-${s.name}"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CxIcon(s.icon, 16.dp, if (active) cx.blue else cx.textSecondary)
+        Spacer(Modifier.width(10.dp))
+        Text(tr(s.i18nKey), fontSize = 14.sp, fontWeight = if (active) FontWeight.Medium else FontWeight.Normal, color = if (active) cx.blue else cx.textPrimary, modifier = Modifier.weight(1f))
+        if (chevron) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = cx.textMuted)
+    }
+}
+
+@Composable
+private fun SettingsContent(section: SettingsSection, host: SettingsHost, modifier: Modifier) {
+    Column(
+        modifier.clip(RoundedCornerShape(12.dp)).background(LocalCx.current.bgSurface)
+            .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        when (section) {
+            SettingsSection.General -> GeneralSection(host)
+            SettingsSection.Appearance -> AppearanceSection()
+            SettingsSection.VaultPrivacy -> VaultPrivacySection(host)
+            SettingsSection.StorageBackup -> StorageSection(host)
+            SettingsSection.Sync -> SyncSection(host)
+            SettingsSection.AboutUpdates -> AboutSection()
+        }
+        Spacer(Modifier.height(20.dp))
+    }
+}
+
+/** Segmented choice (desktop `clean_segment_bar`: track on bg/code, active pill bg/selected + blue). */
 @Composable
 private fun <T> ChoiceRow(options: List<T>, selected: T, label: @Composable (T) -> String, onPick: (T) -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (o in options) FilterChip(selected = o == selected, onClick = { onPick(o) }, label = { Text(label(o)) })
+    val cx = LocalCx.current
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(cx.bgCode).padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        for (o in options) {
+            val active = o == selected
+            Box(
+                Modifier.weight(1f).heightIn(min = 34.dp).clip(RoundedCornerShape(8.dp))
+                    .background(if (active) cx.bgSelected else androidx.compose.ui.graphics.Color.Transparent)
+                    .clickable { onPick(o) }.padding(horizontal = 6.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label(o), fontSize = 13.sp, maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                    color = if (active) cx.blue else cx.textSecondary,
+                )
+            }
+        }
     }
 }
 
@@ -206,7 +287,7 @@ private fun BackgroundCaptureRows(host: SettingsHost) {
         A11yCaptureState.Off -> "settings.general.bg_capture_off" to muted
     }
     Text(tr(stateKey), style = MaterialTheme.typography.bodyMedium, color = stateColor)
-    OutlinedButton(onClick = { host.openAccessibilitySettings() }) { Text(tr("settings.general.bg_capture_open")) }
+    CxOutlinedButton(onClick = { host.openAccessibilitySettings() }) { Text(tr("settings.general.bg_capture_open")) }
     Text(tr("settings.general.bg_capture_disclosure"), style = MaterialTheme.typography.bodySmall, color = muted)
 
     SectionTitle(tr("settings.general.keep_alive"))
@@ -222,7 +303,7 @@ private fun BackgroundCaptureRows(host: SettingsHost) {
         if (!batteryOk) TextButton(onClick = { host.requestIgnoreBatteryOptimizations() }) { Text(tr("settings.general.battery_request")) }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { host.openLaunchManagement() }) { Text(tr("settings.general.launch_mgmt")) }
+        CxOutlinedButton(onClick = { host.openLaunchManagement() }) { Text(tr("settings.general.launch_mgmt")) }
         TextButton(onClick = { host.openAppDetails() }) { Text(tr("settings.general.app_details")) }
     }
     Text(tr("settings.general.keep_alive_steps"), style = MaterialTheme.typography.bodySmall, color = muted)
@@ -287,7 +368,7 @@ private fun VaultPrivacySection(host: SettingsHost) {
     var newPkg by remember { mutableStateOf("") }
     for (pkg in p.appBlacklist) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Text(pkg, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            Text(pkg, fontFamily = MonoFont, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = { p.appBlacklist = p.appBlacklist - pkg }) { Text("✕") }
         }
     }
@@ -361,7 +442,7 @@ private fun StorageSection(host: SettingsHost) {
         Text(tr("settings.storage.working"), style = MaterialTheme.typography.bodySmall)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(enabled = !busy, onClick = {
+        CxButton(enabled = !busy, onClick = {
             val run = {
                 host.pickExport { uri ->
                     busy = true
@@ -384,7 +465,7 @@ private fun StorageSection(host: SettingsHost) {
             }
             if (includeVault && !App.vault.isUnlocked()) host.unlockVault { run() } else run()
         }) { Text(tr("settings.storage.cbx_export")) }
-        OutlinedButton(enabled = !busy, onClick = { host.pickImport { uri -> importAsk = uri } }) { Text(tr("settings.storage.cbx_import")) }
+        CxOutlinedButton(enabled = !busy, onClick = { host.pickImport { uri -> importAsk = uri } }) { Text(tr("settings.storage.cbx_import")) }
     }
 
     importAsk?.let { uri ->
@@ -482,12 +563,12 @@ private fun SyncSection(host: SettingsHost) {
         OutlinedTextField(
             code, { code = Prefs.normalizeCode(it) }, label = { Text(tr("settings.sync.code")) }, placeholder = { Text(tr("settings.sync.code_placeholder")) },
             singleLine = true, modifier = Modifier.weight(1f),
-            textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+            textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = MonoFont),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
         )
         Spacer(Modifier.width(8.dp))
-        OutlinedButton(enabled = !generating, onClick = {
-            if (server.isBlank()) { App.toast(I18n.t("settings.sync.need_server")); return@OutlinedButton }
+        CxOutlinedButton(enabled = !generating, onClick = {
+            if (server.isBlank()) { App.toast(I18n.t("settings.sync.need_server")); return@CxOutlinedButton }
             generating = true
             scope.launch {
                 runCatching { withContext(Dispatchers.IO) { Api.requestPairCode(server) } }
@@ -500,7 +581,7 @@ private fun SyncSection(host: SettingsHost) {
     Spacer(Modifier.height(6.dp))
     OutlinedTextField(name, { name = it }, label = { Text(tr("settings.sync.device_name")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-        Button(onClick = {
+        CxButton(onClick = {
             when {
                 server.isBlank() -> App.toast(I18n.t("settings.sync.need_server"))
                 !Prefs.isValidCode(code) -> App.toast(I18n.t("settings.sync.invalid_code"))
@@ -514,7 +595,7 @@ private fun SyncSection(host: SettingsHost) {
                 }
             }
         }) { Text(tr("settings.sync.save")) }
-        if (p.isPaired) OutlinedButton(onClick = { p.unpair(); code = ""; SyncRepository.reconnect(); host.applyServices() }) { Text(tr("settings.sync.unpair")) }
+        if (p.isPaired) CxOutlinedButton(onClick = { p.unpair(); code = ""; SyncRepository.reconnect(); host.applyServices() }) { Text(tr("settings.sync.unpair")) }
     }
     SectionTitle(tr("settings.nav.sync"))
     SwitchRow(tr("settings.sync.auto_write"), null, p.autoCopy) { p.autoCopy = it }
@@ -543,7 +624,7 @@ private fun AboutSection() {
     Text(tr("settings.about.tagline"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Text(tr("settings.about.version", "version" to BuildConfig.VERSION_NAME), modifier = Modifier.padding(top = 8.dp))
     Spacer(Modifier.height(12.dp))
-    Button(onClick = {
+    CxButton(onClick = {
         state = I18n.t("settings.about.checking")
         release = null
         scope.launch {
@@ -567,7 +648,7 @@ private fun AboutSection() {
             // Release bodies are Markdown: render them (bounded height, scrolls on its own).
             Box(
                 Modifier.fillMaxWidth().heightIn(max = 360.dp)
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                    .background(LocalCx.current.bgCode, RoundedCornerShape(10.dp))
                     .verticalScroll(rememberScrollState())
                     .padding(12.dp),
             ) {
@@ -579,11 +660,11 @@ private fun AboutSection() {
             Text(tr("settings.about.downloading", "pct" to progress))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-            Button(enabled = r.apkUrl != null && progress !in 0..99, onClick = {
+            CxButton(enabled = r.apkUrl != null && progress !in 0..99, onClick = {
                 if (!Updater.canInstall(context)) {
                     App.toast(I18n.t("settings.about.install_permission"))
                     Updater.openInstallPermission(context)
-                    return@Button
+                    return@CxButton
                 }
                 progress = 0
                 scope.launch {

@@ -2,6 +2,11 @@ package com.clipboardx.sync.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -69,13 +74,15 @@ fun VaultPane(query: String, onUnlock: () -> Unit) {
     if (!unlocked) {
         Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.height(40.dp))
-            Icon(Icons.Default.Lock, null, tint = MaterialTheme.colorScheme.primary)
+            Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(LocalCx.current.amberSoft), contentAlignment = Alignment.Center) {
+                CxIcon(AppIcon.Key, 20.dp, LocalCx.current.amber)
+            }
             Spacer(Modifier.height(12.dp))
-            Text(tr("vault.locked_title"), style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(8.dp))
-            Text(tr("vault.unlock_hint"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(20.dp))
-            Button(onClick = onUnlock) { Text(tr("vault.unlock_btn")) }
+            Text(tr("vault.locked_title"), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = LocalCx.current.textPrimary)
+            Spacer(Modifier.height(6.dp))
+            Text(tr("vault.unlock_hint"), fontSize = 12.sp, color = LocalCx.current.textMuted, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(18.dp))
+            CxPrimaryButton(tr("vault.unlock_btn"), onUnlock)
         }
         return
     }
@@ -102,27 +109,29 @@ fun VaultPane(query: String, onUnlock: () -> Unit) {
                 LazyColumn(contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 88.dp)) {
                     items(shown, key = { it.id }) { e ->
                         Row(
-                            Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            Modifier.fillMaxWidth().padding(bottom = 2.dp).height(CxSize.rowHeight).clip(RoundedCornerShape(10.dp))
                                 .combinedClickable(onClick = { editing = e })
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .padding(start = 10.dp, end = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) { CxIcon(AppIcon.Key, 18.dp, LocalCx.current.amber) }
+                            Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(e.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(listOf(e.username, e.url).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(e.title, fontSize = CxSize.titleSp, color = LocalCx.current.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(listOf(e.username, e.url).filter { it.isNotBlank() }.joinToString(" · "), fontSize = CxSize.subSp, color = LocalCx.current.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            IconButton(onClick = { ClipActions.copySecret(context, e.username, isPassword = false) }) { Icon(Icons.Default.Person, tr("vault.copy_username")) }
-                            IconButton(onClick = { ClipActions.copySecret(context, e.password, isPassword = true) }) { Icon(Icons.Default.Key, tr("vault.copy_password")) }
+                            IconButton(onClick = { ClipActions.copySecret(context, e.username, isPassword = false) }) { Icon(Icons.Default.Person, tr("vault.copy_username"), tint = LocalCx.current.textSecondary) }
+                            IconButton(onClick = { ClipActions.copySecret(context, e.password, isPassword = true) }) { Icon(Icons.Default.Key, tr("vault.copy_password"), tint = LocalCx.current.amber) }
                         }
                     }
                 }
             }
         }
-        FloatingActionButton(
-            onClick = { editing = VaultItem(0, "", "", "", "", "", false, 0) },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
-        ) { Icon(Icons.Default.Add, tr("vault.new_title")) }
+        Box(
+            Modifier.align(Alignment.BottomEnd).padding(16.dp).size(48.dp).clip(RoundedCornerShape(14.dp)).background(LocalCx.current.blue)
+                .clickable { editing = VaultItem(0, "", "", "", "", "", false, 0) },
+            contentAlignment = Alignment.Center,
+        ) { CxIcon(AppIcon.Plus, 18.dp, LocalCx.current.onPrimary) }
     }
 
     editing?.let { item ->

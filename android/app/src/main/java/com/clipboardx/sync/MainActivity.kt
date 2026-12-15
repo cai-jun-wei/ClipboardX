@@ -76,10 +76,11 @@ class MainActivity : FragmentActivity(), SettingsHost {
                             onOpenDetail = { screen = Screen.Detail(it) },
                             onOpenSettings = { screen = Screen.Settings },
                             onUnlockVault = { unlockVault { } },
+                            onCopyAndReturn = { moveTaskToBack(true) },
                         )
                         is Screen.Detail -> {
                             BackHandler { screen = Screen.Home }
-                            DetailScreen(s.id, onBack = { screen = Screen.Home })
+                            DetailScreen(s.id, onBack = { screen = Screen.Home }, onCopyAndReturn = { screen = Screen.Home; moveTaskToBack(true) })
                         }
                         Screen.Settings -> SettingsScreen(this, onBack = { screen = Screen.Home })
                     }

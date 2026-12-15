@@ -26,7 +26,12 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Unit tests (core JVM + app)
+      - name: CJK font for screenshot tests
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/NotoSansSC.ttf" "https://github.com/google/fonts/raw/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf" \
+            && echo "CX_CJK_FONT=$RUNNER_TEMP/NotoSansSC.ttf" >> "$GITHUB_ENV" || echo "font download failed; screenshots fall back to Robolectric fonts"
+
+      - name: Unit tests (core JVM + app, Robolectric screenshots)
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon :core:test testDebugUnitTest
@@ -38,6 +43,13 @@ jobs:
         with:
           name: clipboardx-android
           path: android/app/build/outputs/apk/release/*.apk
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-screenshots
+          path: android/app/build/outputs/roborazzi/
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         if: always()

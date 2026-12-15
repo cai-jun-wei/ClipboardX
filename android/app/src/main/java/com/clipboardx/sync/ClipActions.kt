@@ -80,4 +80,27 @@ object ClipActions {
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
+
+    /** Desktop "另存 PNG": writes the image to Pictures/ClipboardX (MediaStore, Android 10+); older versions share it. */
+    suspend fun saveImage(context: Context, e: ClipEntity): Boolean {
+        val p = withContext(Dispatchers.IO) { App.history.payloadOf(e, false) } as? ClipPayload.Image ?: return false
+        if (android.os.Build.VERSION.SDK_INT < 29) {
+            shareImage(context, e)
+            return false
+        }
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val ext = when (p.mime) { "image/jpeg" -> "jpg"; "image/webp" -> "webp"; "image/gif" -> "gif"; else -> "png" }
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "clipboardx_${System.currentTimeMillis()}.$ext")
+                    put(android.provider.MediaStore.Images.Media.MIME_TYPE, p.mime)
+                    put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/ClipboardX")
+                }
+                val r = context.contentResolver
+                val uri = r.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching false
+                r.openOutputStream(uri)?.use { it.write(p.bytes) } ?: return@runCatching false
+                true
+            }.getOrDefault(false)
+        }
+    }
 }
