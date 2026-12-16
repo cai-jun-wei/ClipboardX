@@ -9,17 +9,22 @@ use clipboardx_core::inspector::strip_tracking_params;
 use clipboardx_core::json_fold::{
     FoldCommand, FoldKind, FoldMap, VisibleLine, line_byte_ranges, visible_lines,
 };
+use clipboardx_core::json_tokens::JsonTokenMap;
 use clipboardx_core::service::format_bytes;
 use clipboardx_model::{ClipItem, ClipItemId, ClipKind, RgbHex, SmartSubtype};
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AnyView, App, Context, DragMoveEvent, FontWeight, HighlightStyle, Hsla, Image,
-    ImageSource, IntoElement, MouseButton, ObjectFit, Render, SharedString, StyledText, Window,
-    div, img, px,
+    AnyElement, AnyView, App, Context, DragMoveEvent, FocusHandle, FontWeight, HighlightStyle,
+    Hsla, Image, ImageSource, IntoElement, MouseButton, ObjectFit, Render, ScrollHandle,
+    SharedString, StyledText, Window, div, img, px,
 };
 use rust_i18n::t;
 
+use super::selection::{
+    PaneEventSink, PaneKind, PaneSelection, SelectRow, SelectionLayers, TokenTarget,
+    overlay_highlight, row_slice, selection_layers, snap_highlights,
+};
 use crate::icons::{kit_icon, mark_row_drag_started, press_row_drag_handle};
 use crate::theme::{
     ThemePalette, contrasting_fg_for_hex, mono_font_family, parse_hex_str_hsla, ui_weight_bold,
@@ -324,6 +329,8 @@ pub struct JsonFoldView {
     pub map: FoldMap,
     pub lines: Vec<Range<usize>>,
     pub tokens: Vec<(Range<usize>, SyntaxTokenKind)>,
+    /// Keys, scalar values and brackets a click copies.
+    pub clickable: JsonTokenMap,
     /// Content fingerprint, so fold state kept for a clip is dropped once its text changes.
     pub fingerprint: u64,
 }
@@ -341,6 +348,7 @@ impl JsonFoldView {
             map,
             lines: line_byte_ranges(formatted),
             tokens: tokenize_syntax(formatted, true),
+            clickable: JsonTokenMap::build(formatted),
             fingerprint: hasher.finish(),
         })
     }
@@ -371,6 +379,145 @@ pub(crate) fn fold_summary(kind: FoldKind, children: usize) -> String {
     }
 }
 
+/// Selection state and mouse plumbing shared by the selectable panes of one preview.
+#[derive(Clone, Default)]
+pub struct PaneView<'a> {
+    /// The panel's selection, already filtered to the clip on screen.
+    pub selection: Option<&'a PaneSelection>,
+    /// Source span of the JSON token under the pointer.
+    pub hover: Option<Range<usize>>,
+    /// Short confirmation drawn over a pane after a copy from it.
+    pub toast: Option<(PaneKind, &'a str)>,
+    pub scroll: Option<&'a ScrollHandle>,
+    /// Focused on a press inside a pane, so keys go to the pane instead of the list.
+    pub focus: Option<&'a FocusHandle>,
+    /// `None` renders the panes read-only (no selection overlay).
+    pub sink: Option<PaneEventSink>,
+}
+
+impl PaneView<'_> {
+    fn range_for(&self, pane: PaneKind) -> Option<Range<usize>> {
+        self.selection
+            .filter(|s| s.pane == pane && !s.is_empty())
+            .map(PaneSelection::range)
+    }
+
+    fn overlay(
+        &self,
+        pane: PaneKind,
+        rows: Vec<SelectRow>,
+        tokens: Vec<TokenTarget>,
+        scrollable: bool,
+    ) -> Option<SelectionLayers> {
+        let sink = self.sink.clone()?;
+        Some(selection_layers(pane, rows, tokens, scrollable, sink))
+    }
+
+    fn toast_for(&self, pane: PaneKind) -> Option<&str> {
+        self.toast.filter(|(p, _)| *p == pane).map(|(_, text)| text)
+    }
+}
+
+fn selection_style(palette: &ThemePalette) -> HighlightStyle {
+    HighlightStyle {
+        background_color: Some(palette.accent_blue.opacity(0.32)),
+        ..Default::default()
+    }
+}
+
+fn token_hover_style(palette: &ThemePalette) -> HighlightStyle {
+    HighlightStyle {
+        background_color: Some(palette.accent_blue.opacity(0.14)),
+        ..Default::default()
+    }
+}
+
+/// `base` highlights of one drawn row plus the selection (and hovered token) falling on it.
+fn row_highlights(
+    text: &str,
+    base: Vec<(Range<usize>, HighlightStyle)>,
+    src_start: usize,
+    pane: PaneKind,
+    view: &PaneView<'_>,
+    palette: &ThemePalette,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut out = base;
+    if let Some(hover) = view
+        .hover
+        .as_ref()
+        .filter(|_| pane == PaneKind::Code)
+        .and_then(|h| row_slice(h, src_start, text.len()))
+    {
+        out = overlay_highlight(out, hover, token_hover_style(palette));
+    }
+    if let Some(sel) = view
+        .range_for(pane)
+        .and_then(|r| row_slice(&r, src_start, text.len()))
+    {
+        out = overlay_highlight(out, sel, selection_style(palette));
+    }
+    snap_highlights(text, out)
+}
+
+/// A whole-text pane: the styled text to draw and its single selectable row.
+fn selectable_text(
+    pane: PaneKind,
+    text: String,
+    base: Vec<(Range<usize>, HighlightStyle)>,
+    view: &PaneView<'_>,
+    palette: &ThemePalette,
+) -> (StyledText, SelectRow) {
+    let highlights = row_highlights(&text, base, 0, pane, view, palette);
+    let len = text.len();
+    let styled = if highlights.is_empty() {
+        StyledText::new(text)
+    } else {
+        StyledText::new(text).with_highlights(highlights)
+    };
+    let row = SelectRow::plain(styled.layout().clone(), 0, len);
+    (styled, row)
+}
+
+/// Lays the selection overlay and copy toast over a pane's scroll viewport. The wrapper takes
+/// the viewport's place in the layout, so pass the viewport without its own flex sizing.
+fn pane_viewport(
+    viewport: AnyElement,
+    layers: Option<SelectionLayers>,
+    toast: Option<&str>,
+    focus: Option<&FocusHandle>,
+    palette: &ThemePalette,
+) -> gpui_kit::Div {
+    let (under, over) = layers.map(|l| (l.under, l.over)).unzip();
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .when_some(focus.filter(|_| under.is_some()), |el, handle| {
+            el.track_focus(handle)
+        })
+        .children(under)
+        .child(viewport)
+        .children(over)
+        .when_some(toast, |el, text| {
+            el.child(
+                div()
+                    .absolute()
+                    .top(px(6.0))
+                    .right(px(8.0))
+                    .px(px(7.0))
+                    .py(px(2.0))
+                    .rounded(px(5.0))
+                    .bg(palette.accent_green_soft)
+                    .text_size(crate::theme::fs(10.0))
+                    .line_height(crate::theme::fs(14.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.accent_green)
+                    .child(text.to_owned()),
+            )
+        })
+}
+
 /// Bundled render inputs keeping `render_preview_card` clean without excessive arguments.
 pub struct PreviewRenderProps<'a> {
     pub item: Option<&'a ClipItem>,
@@ -387,6 +534,7 @@ pub struct PreviewRenderProps<'a> {
     pub ocr_pane_height: f32,
     /// Collapsed JSON block start lines of this clip (view state only, never copied).
     pub json_folded: Option<&'a BTreeSet<usize>>,
+    pub pane: PaneView<'a>,
 }
 
 /// Renders the right-side preview surface (`bg/surface`, radius `12px`,
@@ -478,6 +626,7 @@ pub fn render_preview_card(
         props.image_path,
         props.ocr_pane_height,
         props.json_folded,
+        &props.pane,
         palette,
         callbacks,
     );
@@ -513,6 +662,7 @@ fn render_main_section(
     image_path: ImagePathView<'_>,
     ocr_pane_height: f32,
     json_folded: Option<&BTreeSet<usize>>,
+    pane: &PaneView<'_>,
     palette: &ThemePalette,
     callbacks: &PreviewCallbacks,
 ) -> AnyElement {
@@ -529,6 +679,7 @@ fn render_main_section(
                 image_path,
                 ocr_pane_height,
             },
+            pane,
             palette,
             callbacks,
         ),
@@ -547,6 +698,7 @@ fn render_main_section(
                 item,
                 prep,
                 copied_badge,
+                pane,
                 palette,
                 &callbacks.on_copy_snippet,
                 &callbacks.on_open_url,
@@ -569,11 +721,17 @@ fn render_main_section(
                 &callbacks.on_copy_snippet,
             ),
             SmartSubtype::Json | SmartSubtype::Code => {
-                render_code_main(item, prep, json_folded, palette, callbacks)
+                render_code_main(item, prep, json_folded, pane, palette, callbacks)
             }
-            SmartSubtype::Plain => {
-                render_plain_text_main(item, prep, copied_badge, search_query, palette, callbacks)
-            }
+            SmartSubtype::Plain => render_plain_text_main(
+                item,
+                prep,
+                copied_badge,
+                search_query,
+                pane,
+                palette,
+                callbacks,
+            ),
         },
     }
 }
@@ -989,6 +1147,7 @@ fn render_image_main(
     item: &ClipItem,
     prep: &PreparedPreview,
     props: ImageMainProps<'_>,
+    pane: &PaneView<'_>,
     palette: &ThemePalette,
     callbacks: &PreviewCallbacks,
 ) -> AnyElement {
@@ -1284,13 +1443,29 @@ fn render_image_main(
                                 .into_any_element()
                         }),
                 )
-                .child(
-                    div()
+                .child({
+                    let (body, overlay) = if has_ocr {
+                        let (styled, row) =
+                            selectable_text(PaneKind::Ocr, ocr_text, Vec::new(), pane, palette);
+                        (
+                            styled.into_any_element(),
+                            pane.overlay(PaneKind::Ocr, vec![row], Vec::new(), true),
+                        )
+                    } else if ocr_running {
+                        (
+                            t!("preview.ocr_running").to_string().into_any_element(),
+                            None,
+                        )
+                    } else {
+                        (t!("preview.ocr_empty").to_string().into_any_element(), None)
+                    };
+                    let viewport = div()
                         .id("img-ocr-text-scroll")
-                        .w_full()
-                        .flex_1()
-                        .min_h_0()
+                        .size_full()
                         .overflow_y_scroll()
+                        .when_some(pane.scroll.filter(|_| has_ocr), |el, handle| {
+                            el.track_scroll(handle)
+                        })
                         .text_size(crate::theme::fs(11.0))
                         .line_height(crate::theme::fs(16.0))
                         .text_color(if has_ocr {
@@ -1300,14 +1475,15 @@ fn render_image_main(
                         } else {
                             palette.text_muted
                         })
-                        .child(if has_ocr {
-                            ocr_text
-                        } else if ocr_running {
-                            t!("preview.ocr_running").to_string()
-                        } else {
-                            t!("preview.ocr_empty").to_string()
-                        }),
-                ),
+                        .child(body);
+                    pane_viewport(
+                        viewport.into_any_element(),
+                        overlay,
+                        pane.toast_for(PaneKind::Ocr),
+                        pane.focus,
+                        palette,
+                    )
+                }),
         )
         .into_any_element()
 }
@@ -1589,6 +1765,7 @@ fn render_url_main(
     item: &ClipItem,
     prep: &PreparedPreview,
     copied_badge: Option<&str>,
+    pane: &PaneView<'_>,
     palette: &ThemePalette,
     on_copy_snippet: &SnippetCopyAction,
     _on_open_url: &StringAction,
@@ -1726,14 +1903,44 @@ fn render_url_main(
                                 .child(parsed.host),
                         ),
                 )
-                .child(
+                .child({
+                    let (styled, row) = selectable_text(
+                        PaneKind::Url,
+                        prep.url_truncated.clone(),
+                        Vec::new(),
+                        pane,
+                        palette,
+                    );
+                    let (under, over) = pane
+                        .overlay(PaneKind::Url, vec![row], Vec::new(), false)
+                        .map(|l| (l.under, l.over))
+                        .unzip();
                     div()
+                        .relative()
+                        .w_full()
+                        .when_some(pane.focus, |el, handle| el.track_focus(handle))
                         .font_family(mono_font_family())
                         .text_size(crate::theme::fs(11.0))
                         .line_height(crate::theme::fs(16.0))
                         .text_color(palette.text_secondary)
-                        .child(prep.url_truncated.clone()),
-                ),
+                        .children(under)
+                        .child(styled)
+                        .children(over)
+                        .when_some(pane.toast_for(PaneKind::Url), |el, text| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .top(px(-2.0))
+                                    .right(px(0.0))
+                                    .px(px(6.0))
+                                    .rounded(px(5.0))
+                                    .bg(palette.accent_green_soft)
+                                    .text_size(crate::theme::fs(10.0))
+                                    .text_color(palette.accent_green)
+                                    .child(text.to_owned()),
+                            )
+                        })
+                }),
         )
         .when(!parsed.params.is_empty(), |el| {
             el.child(
@@ -2024,6 +2231,7 @@ fn render_code_main(
     item: &ClipItem,
     prep: &PreparedPreview,
     json_folded: Option<&BTreeSet<usize>>,
+    pane: &PaneView<'_>,
     palette: &ThemePalette,
     callbacks: &PreviewCallbacks,
 ) -> AnyElement {
@@ -2051,10 +2259,11 @@ fn render_code_main(
             &prep.code_formatted,
             view,
             json_folded,
+            pane,
             palette,
             &callbacks.on_json_fold,
         ),
-        None => render_code_block(prep, palette),
+        None => render_code_block(prep, pane, palette),
     };
 
     div()
@@ -2104,17 +2313,26 @@ fn render_code_main(
 }
 
 /// Non-foldable code: one gutter text block beside one highlighted text block.
-fn render_code_block(prep: &PreparedPreview, palette: &ThemePalette) -> AnyElement {
+fn render_code_block(
+    prep: &PreparedPreview,
+    pane: &PaneView<'_>,
+    palette: &ThemePalette,
+) -> AnyElement {
     let gutter_w = line_number_gutter_width(
         prep.code_visible_line_count,
         f32::from(crate::theme::fs(10.0)),
     );
-    let highlights = tokens_to_highlights(&prep.code_tokens, palette);
-    div()
+    let (styled, row) = selectable_text(
+        PaneKind::Code,
+        prep.code_visible.clone(),
+        tokens_to_highlights(&prep.code_tokens, palette),
+        pane,
+        palette,
+    );
+    let viewport = div()
         .id("preview-code-scroll")
-        .flex_1()
-        .min_h_0()
-        .w_full()
+        .size_full()
+        .when_some(pane.scroll, |el, handle| el.track_scroll(handle))
         .rounded(px(9.0))
         .bg(palette.bg_code)
         .px(px(10.0))
@@ -2143,9 +2361,16 @@ fn render_code_block(prep: &PreparedPreview, palette: &ThemePalette) -> AnyEleme
                 .text_size(crate::theme::fs(11.0))
                 .line_height(crate::theme::fs(16.0))
                 .text_color(palette.text_primary)
-                .child(StyledText::new(prep.code_visible.clone()).with_highlights(highlights)),
-        )
-        .into_any_element()
+                .child(styled),
+        );
+    pane_viewport(
+        viewport.into_any_element(),
+        pane.overlay(PaneKind::Code, vec![row], Vec::new(), true),
+        pane.toast_for(PaneKind::Code),
+        pane.focus,
+        palette,
+    )
+    .into_any_element()
 }
 
 /// Foldable JSON: one row per visible line with its original number, a chevron on lines that open
@@ -2155,6 +2380,7 @@ fn render_json_fold_rows(
     text: &str,
     view: &JsonFoldView,
     folded: Option<&BTreeSet<usize>>,
+    pane: &PaneView<'_>,
     palette: &ThemePalette,
     on_fold: &JsonFoldAction,
 ) -> AnyElement {
@@ -2174,12 +2400,29 @@ fn render_json_fold_rows(
         view,
         number_w,
         chevron_w,
+        pane,
         palette,
         on_fold,
     };
     let mut list = div().w_full().flex().flex_col();
+    let mut select_rows = Vec::new();
+    let mut targets = Vec::new();
     for row in rows.iter().take(MAX_FOLD_ROWS) {
-        list = list.child(render_json_fold_row(&ctx, *row, folded.contains(&row.line)));
+        let (el, select_row) = render_json_fold_row(&ctx, *row, folded.contains(&row.line));
+        let row_idx = select_rows.len();
+        let line_end = select_row.src_start + select_row.display_len;
+        targets.extend(
+            view.clickable
+                .tokens_in(select_row.src_start..line_end)
+                .iter()
+                .filter(|t| t.span.start >= select_row.src_start && t.span.end <= line_end)
+                .map(|t| TokenTarget {
+                    row: row_idx,
+                    range: t.span.start - select_row.src_start..t.span.end - select_row.src_start,
+                }),
+        );
+        select_rows.push(select_row);
+        list = list.child(el);
     }
     if hidden_rows > 0 {
         list = list.child(
@@ -2193,18 +2436,24 @@ fn render_json_fold_rows(
         );
     }
 
-    div()
+    let viewport = div()
         .id("preview-code-scroll")
-        .flex_1()
-        .min_h_0()
-        .w_full()
+        .size_full()
+        .when_some(pane.scroll, |el, handle| el.track_scroll(handle))
         .rounded(px(9.0))
         .bg(palette.bg_code)
         .px(px(10.0))
         .py(px(9.0))
         .overflow_y_scroll()
-        .child(list)
-        .into_any_element()
+        .child(list);
+    pane_viewport(
+        viewport.into_any_element(),
+        pane.overlay(PaneKind::Code, select_rows, targets, true),
+        pane.toast_for(PaneKind::Code),
+        pane.focus,
+        palette,
+    )
+    .into_any_element()
 }
 
 /// Inputs shared by every row of one foldable JSON preview.
@@ -2214,25 +2463,51 @@ struct FoldRowCtx<'a> {
     view: &'a JsonFoldView,
     number_w: f32,
     chevron_w: f32,
+    pane: &'a PaneView<'a>,
     palette: &'a ThemePalette,
     on_fold: &'a JsonFoldAction,
 }
 
-fn render_json_fold_row(ctx: &FoldRowCtx<'_>, row: VisibleLine, is_folded: bool) -> AnyElement {
+/// One JSON row and its selectable text. A folded row's text ends at its opening bracket, but a
+/// selection reaching past that end covers the whole hidden block, so copying it copies the full
+/// underlying text.
+fn render_json_fold_row(
+    ctx: &FoldRowCtx<'_>,
+    row: VisibleLine,
+    is_folded: bool,
+) -> (AnyElement, SelectRow) {
     let FoldRowCtx {
         item_id,
         text,
         view,
         number_w,
         chevron_w,
+        pane,
         palette,
         on_fold,
     } = *ctx;
     let line_h = crate::theme::fs(16.0);
     let line_range = view.lines.get(row.line).cloned().unwrap_or(0..0);
-    let line_text = text.get(line_range).unwrap_or_default().to_owned();
-    let highlights = tokens_to_highlights(&view.line_highlights(row.line), palette);
+    let line_text = text.get(line_range.clone()).unwrap_or_default().to_owned();
+    let highlights = row_highlights(
+        &line_text,
+        tokens_to_highlights(&view.line_highlights(row.line), palette),
+        line_range.start,
+        PaneKind::Code,
+        pane,
+        palette,
+    );
     let region_idx = view.map.region_at(row.line);
+    let folded_region = row.folded.and_then(|idx| view.map.regions().get(idx));
+    let src_end = folded_region
+        .and_then(|region| view.lines.get(region.end_line))
+        .map_or(line_range.end, |end| end.end);
+    let selection = pane.range_for(PaneKind::Code);
+    let summary_selected = folded_region.is_some_and(|region| {
+        selection
+            .as_ref()
+            .is_some_and(|sel| sel.start <= region.close_byte && sel.end > region.close_byte)
+    });
 
     let number = div()
         .w(px(number_w))
@@ -2272,6 +2547,13 @@ fn render_json_fold_row(ctx: &FoldRowCtx<'_>, row: VisibleLine, is_folded: bool)
         None => div().w(px(chevron_w)).flex_shrink_0().into_any_element(),
     };
 
+    let styled = StyledText::new(line_text).with_highlights(highlights);
+    let select_row = SelectRow {
+        layout: styled.layout().clone(),
+        src_start: line_range.start,
+        display_len: line_range.len(),
+        src_end,
+    };
     let mut content = div()
         .flex_1()
         .min_w_0()
@@ -2282,9 +2564,9 @@ fn render_json_fold_row(ctx: &FoldRowCtx<'_>, row: VisibleLine, is_folded: bool)
         .text_size(crate::theme::fs(11.0))
         .line_height(line_h)
         .text_color(palette.text_primary)
-        .child(StyledText::new(line_text).with_highlights(highlights));
+        .child(styled);
 
-    if let Some(region) = row.folded.and_then(|idx| view.map.regions().get(idx)) {
+    if let Some(region) = folded_region {
         let close = match region.kind {
             FoldKind::Object => "…}",
             FoldKind::Array => "…]",
@@ -2304,7 +2586,13 @@ fn render_json_fold_row(ctx: &FoldRowCtx<'_>, row: VisibleLine, is_folded: bool)
                     .cursor_pointer()
                     .px(px(3.0))
                     .rounded(px(3.0))
-                    .bg(palette.bg_elevated)
+                    .bg(if summary_selected {
+                        selection_style(palette)
+                            .background_color
+                            .unwrap_or(palette.bg_elevated)
+                    } else {
+                        palette.bg_elevated
+                    })
                     .hover(|s| s.bg(palette.bg_hover))
                     .text_color(palette.text_secondary)
                     .on_click(move |ev: &gpui_kit::ClickEvent, _, cx| {
@@ -2323,7 +2611,7 @@ fn render_json_fold_row(ctx: &FoldRowCtx<'_>, row: VisibleLine, is_folded: bool)
             );
     }
 
-    div()
+    let element = div()
         .w_full()
         .min_h(line_h)
         .flex()
@@ -2332,7 +2620,8 @@ fn render_json_fold_row(ctx: &FoldRowCtx<'_>, row: VisibleLine, is_folded: bool)
         .child(chevron)
         .child(div().w(px(4.0)).flex_shrink_0())
         .child(content)
-        .into_any_element()
+        .into_any_element();
+    (element, select_row)
 }
 
 fn render_plain_text_main(
@@ -2340,6 +2629,7 @@ fn render_plain_text_main(
     prep: &PreparedPreview,
     copied_badge: Option<&str>,
     search_query: &str,
+    pane: &PaneView<'_>,
     palette: &ThemePalette,
     callbacks: &PreviewCallbacks,
 ) -> AnyElement {
@@ -2415,12 +2705,13 @@ fn render_plain_text_main(
                     ),
             )
         })
-        .child(
-            div()
+        .child({
+            let (styled, row) =
+                selectable_text(PaneKind::Plain, body_text, highlights, pane, palette);
+            let viewport = div()
                 .id("preview-plain-scroll")
-                .flex_1()
-                .min_h_0()
-                .w_full()
+                .size_full()
+                .when_some(pane.scroll, |el, handle| el.track_scroll(handle))
                 .rounded(px(8.0))
                 .bg(palette.bg_code)
                 .px(px(10.0))
@@ -2429,14 +2720,15 @@ fn render_plain_text_main(
                 .text_size(crate::theme::fs(12.0))
                 .line_height(crate::theme::fs(18.0))
                 .text_color(palette.text_primary)
-                .child(if highlights.is_empty() {
-                    StyledText::new(body_text).into_any_element()
-                } else {
-                    StyledText::new(body_text)
-                        .with_highlights(highlights)
-                        .into_any_element()
-                }),
-        )
+                .child(styled);
+            pane_viewport(
+                viewport.into_any_element(),
+                pane.overlay(PaneKind::Plain, vec![row], Vec::new(), true),
+                pane.toast_for(PaneKind::Plain),
+                pane.focus,
+                palette,
+            )
+        })
         .into_any_element()
 }
 

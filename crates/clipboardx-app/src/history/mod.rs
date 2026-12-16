@@ -1,4 +1,5 @@
 pub mod preview;
+pub mod selection;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -7,7 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clipboardx_core::inspector::parse_data_image_uri;
-use clipboardx_core::json_fold::{FoldCommand, apply_fold_command};
+use clipboardx_core::json_fold::{FoldCommand, FoldKind, apply_fold_command};
+use clipboardx_core::json_tokens::{JsonTokenKind, copy_text as json_copy_text};
 use clipboardx_model::{
     ClipItem, ClipItemId, ClipKind, ClipSummary, ClipboardPayload, FilterTab, Group, GroupId,
     LayoutSpec, PinMove, PlatformBridge, SmartSubtype, VaultEntry, VaultEntryId, VaultUnlockPolicy,
@@ -22,14 +24,18 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, DragMoveEvent, Entity, FocusHandle, Focusable, FontWeight, Hsla,
     Image, ImageFormat, ImageSource, KeyDownEvent, ListAlignment, ListState, MouseButton,
-    ObjectFit, Pixels, Point, Render, SharedString, StyledText, Subscription, Task, Window, div,
-    img, list, px,
+    ObjectFit, Pixels, Point, Render, ScrollHandle, SharedString, StyledText, Subscription, Task,
+    Window, div, img, list, point, px,
 };
 use rust_i18n::t;
 
 use crate::history::preview::{
-    ImagePathView, OCR_SPLIT_HANDLE_HEIGHT, PreparedPreview, PreviewCallbacks, PreviewRenderProps,
-    build_query_highlights, decode_base64_bytes, format_clip_time, render_preview_card,
+    ImagePathView, OCR_SPLIT_HANDLE_HEIGHT, PaneView, PreparedPreview, PreviewCallbacks,
+    PreviewRenderProps, build_query_highlights, decode_base64_bytes, format_clip_time,
+    render_preview_card,
+};
+use crate::history::selection::{
+    PaneEvent, PaneEventSink, PaneKind, PaneSelection, Press, auto_scroll,
 };
 use crate::icons::{
     AppIcon, app_icon, input_shield, is_blind_dragging, kit_icon, mark_row_drag_started,
@@ -171,6 +177,48 @@ pub struct HistoryPanel {
     /// Collapsed JSON blocks per clip (start lines), keyed with the content fingerprint they were
     /// made for. In memory only; copy and paste always use the full text.
     json_folds: HashMap<ClipItemId, (u64, BTreeSet<usize>)>,
+    /// Focus target of the selectable preview panes; while it holds focus, keys go to the pane
+    /// (copy, select all) instead of the list shortcuts.
+    preview_focus: FocusHandle,
+    pane_selection: Option<PaneSelection>,
+    /// Source span of the JSON token under the pointer.
+    pane_hover: Option<std::ops::Range<usize>>,
+    /// Copy confirmation shown over a pane: (clip, pane, text, shown at).
+    pane_toast: Option<(ClipItemId, PaneKind, String, Instant)>,
+    pane_toast_task: Option<Task<()>>,
+    pane_menu: Option<PaneMenuState>,
+    /// Scroll position of the selectable pane on screen (one at a time), reset per clip.
+    pane_scroll: ScrollHandle,
+    pane_scroll_item: Option<ClipItemId>,
+}
+
+/// Right-click menu of a selectable preview pane.
+#[derive(Clone, Debug)]
+struct PaneMenuState {
+    item_id: ClipItemId,
+    pane: PaneKind,
+    position: Point<Pixels>,
+}
+
+/// How long a pane copy confirmation stays up.
+const PANE_TOAST_MS: u64 = 1200;
+
+/// Text of `pane` that selection offsets index into: what the pane draws, except folded JSON,
+/// whose offsets cover the full formatted text (so a selection over a fold copies what it hides).
+fn pane_source<'a>(
+    item: Option<&'a ClipItem>,
+    prep: Option<&'a PreparedPreview>,
+    pane: PaneKind,
+) -> Option<&'a str> {
+    let item = item?;
+    let prep = prep.filter(|p| p.item_id == item.summary.id)?;
+    Some(match pane {
+        PaneKind::Ocr => item.summary.ocr_text.trim(),
+        PaneKind::Code if prep.json_fold.is_some() => prep.code_formatted.as_str(),
+        PaneKind::Code => prep.code_visible.as_str(),
+        PaneKind::Plain => prep.plain_truncated.as_str(),
+        PaneKind::Url => prep.url_truncated.as_str(),
+    })
 }
 
 /// Resolution state of the selected image clip's on-disk path.
@@ -304,6 +352,14 @@ impl HistoryPanel {
             ocr_pane_height: LayoutSpec::ocr_pane_height_from_setting(cfg.ocr_pane_height),
             ocr_pane_save_task: None,
             json_folds: HashMap::new(),
+            preview_focus: cx.focus_handle(),
+            pane_selection: None,
+            pane_hover: None,
+            pane_toast: None,
+            pane_toast_task: None,
+            pane_menu: None,
+            pane_scroll: ScrollHandle::new(),
+            pane_scroll_item: None,
         };
         panel.refresh_items(cx);
         panel
@@ -1375,6 +1431,12 @@ impl HistoryPanel {
         let secondary = mods.secondary(cx);
 
         if key == "escape" {
+            if self.pane_menu.is_some() {
+                self.pane_menu = None;
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
             if self.group_popover_open {
                 self.group_popover_open = false;
                 cx.notify();
@@ -1430,6 +1492,12 @@ impl HistoryPanel {
 
         if key == "enter" && secondary && self.content_editing_id.is_some() {
             self.save_content_edit(false, true, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+
+        if self.preview_focus.is_focused(window) && self.handle_pane_key(key, secondary, window, cx)
+        {
             cx.stop_propagation();
             return;
         }
@@ -1818,6 +1886,15 @@ impl Render for HistoryPanel {
         let update_is_downloading =
             matches!(update_state, crate::state::UpdateStatus::Downloading(_));
 
+        let shown_id = self.selected_item.as_ref().map(|it| it.summary.id);
+        if self.pane_scroll_item != shown_id {
+            self.pane_scroll_item = shown_id;
+            self.pane_scroll.set_offset(point(px(0.0), px(0.0)));
+            self.pane_selection = None;
+            self.pane_hover = None;
+            self.pane_menu = None;
+        }
+
         let mut right_pane = if show_right || show_slim_locked_vault {
             Some(self.build_right_pane(
                 vault_unlocked,
@@ -1832,6 +1909,7 @@ impl Render for HistoryPanel {
         };
 
         let context_overlay = self.render_context_menu_overlay(slim_visual, &palette, cx);
+        let pane_menu_overlay = self.render_pane_menu_overlay(slim_visual, &palette, cx);
         let group_popover_overlay = self.render_group_popover_overlay(slim_visual, &palette, cx);
 
         let footer_hint = if self.active_group.is_some() {
@@ -2550,6 +2628,7 @@ impl Render for HistoryPanel {
             )
             .when_some(group_popover_overlay, |el, overlay| el.child(overlay))
             .when_some(context_overlay, |el, overlay| el.child(overlay))
+            .when_some(pane_menu_overlay, |el, overlay| el.child(overlay))
     }
 }
 
@@ -3509,6 +3588,11 @@ impl HistoryPanel {
             .as_ref()
             .is_some_and(|it| self.runtime.is_ocr_running(it.summary.id));
 
+        let shown_id = self.selected_item.as_ref().map(|it| it.summary.id);
+        let weak_pane = cx.weak_entity();
+        let pane_sink: PaneEventSink = Rc::new(move |ev, window, cx| {
+            let _ = weak_pane.update(cx, |p, cx| p.handle_pane_event(ev, window, cx));
+        });
         render_preview_card(
             PreviewRenderProps {
                 item: self.selected_item.as_ref(),
@@ -3536,9 +3620,396 @@ impl HistoryPanel {
                 },
                 ocr_pane_height: self.ocr_pane_height,
                 json_folded: self.current_json_folds(),
+                pane: PaneView {
+                    selection: self
+                        .pane_selection
+                        .as_ref()
+                        .filter(|sel| Some(sel.item_id) == shown_id),
+                    hover: self.pane_hover.clone(),
+                    toast: self
+                        .pane_toast
+                        .as_ref()
+                        .filter(|(id, _, _, at)| {
+                            Some(*id) == shown_id
+                                && at.elapsed() < Duration::from_millis(PANE_TOAST_MS)
+                        })
+                        .map(|(_, pane, text, _)| (*pane, text.as_str())),
+                    scroll: Some(&self.pane_scroll),
+                    focus: Some(&self.preview_focus),
+                    sink: Some(pane_sink),
+                },
             },
             palette,
             &callbacks,
+        )
+    }
+
+    /// Mouse input from a selectable preview pane.
+    fn handle_pane_event(
+        &mut self,
+        ev: PaneEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(item_id) = self.selected_item.as_ref().map(|it| it.summary.id) else {
+            return;
+        };
+        match ev {
+            PaneEvent::Down {
+                pane,
+                offset,
+                exact,
+                click_count,
+                shift,
+                position,
+            } => {
+                if was_blind_drag_consumed() {
+                    return;
+                }
+                self.pane_menu = None;
+                window.focus(&self.preview_focus, cx);
+                let extend = self
+                    .pane_selection
+                    .as_ref()
+                    .filter(|s| shift && s.item_id == item_id && s.pane == pane)
+                    .cloned();
+                let Some(src) = pane_source(
+                    self.selected_item.as_ref(),
+                    self.prepared_preview.as_ref(),
+                    pane,
+                ) else {
+                    return;
+                };
+                let press = Press {
+                    offset,
+                    click_count,
+                    origin: position,
+                    exact,
+                };
+                self.pane_selection = Some(PaneSelection::press(
+                    item_id,
+                    pane,
+                    src,
+                    press,
+                    extend.as_ref(),
+                ));
+                cx.notify();
+            }
+            PaneEvent::Drag {
+                pane,
+                offset,
+                position,
+                viewport,
+            } => {
+                let Some(src) = pane_source(
+                    self.selected_item.as_ref(),
+                    self.prepared_preview.as_ref(),
+                    pane,
+                ) else {
+                    return;
+                };
+                let Some(sel) = self
+                    .pane_selection
+                    .as_mut()
+                    .filter(|s| s.pane == pane && s.item_id == item_id && s.drag.is_some())
+                else {
+                    return;
+                };
+                let changed = sel.drag_to(src, offset, position);
+                if let Some(viewport) = viewport {
+                    auto_scroll(&self.pane_scroll, viewport, position);
+                }
+                if changed || viewport.is_some() {
+                    cx.notify();
+                }
+            }
+            PaneEvent::Up { pane } => {
+                let Some(sel) = self
+                    .pane_selection
+                    .as_mut()
+                    .filter(|s| s.pane == pane && s.item_id == item_id)
+                else {
+                    return;
+                };
+                let Some(drag) = sel.drag.take() else {
+                    return;
+                };
+                if !drag.moved && drag.press_exact && pane == PaneKind::Code {
+                    sel.anchor = drag.press_offset;
+                    sel.head = drag.press_offset;
+                    self.copy_json_token_at(drag.press_offset, cx);
+                }
+                cx.notify();
+            }
+            PaneEvent::Hover { pane, offset } => {
+                // A release outside the window never reaches us; end that drag here.
+                if let Some(sel) = self.pane_selection.as_mut()
+                    && sel.drag.is_some()
+                {
+                    sel.drag = None;
+                }
+                let span = offset.filter(|_| pane == PaneKind::Code).and_then(|off| {
+                    let prep = self.prepared_preview.as_ref()?;
+                    let view = prep.json_fold.as_ref()?;
+                    view.clickable.token_at(off).map(|t| t.span.clone())
+                });
+                if self.pane_hover != span {
+                    self.pane_hover = span;
+                    cx.notify();
+                }
+            }
+            PaneEvent::ContextMenu { pane, position } => {
+                window.focus(&self.preview_focus, cx);
+                if self
+                    .pane_selection
+                    .as_ref()
+                    .is_none_or(|s| s.pane != pane || s.item_id != item_id)
+                {
+                    self.pane_selection = None;
+                }
+                self.pane_menu = Some(PaneMenuState {
+                    item_id,
+                    pane,
+                    position,
+                });
+                cx.notify();
+            }
+        }
+    }
+
+    /// Keys while a preview pane holds focus. Returns true when the key is consumed; quick paste
+    /// (Ctrl+1..9) and Ctrl+F fall through to the list handler.
+    fn handle_pane_key(
+        &mut self,
+        key: &str,
+        secondary: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        match key {
+            "c" | "insert" if secondary => {
+                self.copy_pane_selection(cx);
+                true
+            }
+            "a" if secondary => {
+                self.select_all_in_pane(cx);
+                true
+            }
+            "escape" => {
+                self.pane_selection = None;
+                self.pane_hover = None;
+                self.focus_search(window, cx);
+                cx.notify();
+                true
+            }
+            "f" if secondary => false,
+            _ if secondary && key.len() == 1 && key.chars().all(|c| c.is_ascii_digit()) => false,
+            _ => true,
+        }
+    }
+
+    /// Text currently selected in a pane of the shown clip.
+    fn selected_pane_text(&self) -> Option<String> {
+        let sel = self.pane_selection.as_ref().filter(|s| !s.is_empty())?;
+        let src = pane_source(
+            self.selected_item.as_ref(),
+            self.prepared_preview.as_ref(),
+            sel.pane,
+        )?;
+        let range = clipboardx_core::text_select::ordered_range(src, sel.anchor, sel.head);
+        src.get(range).map(str::to_owned)
+    }
+
+    fn copy_pane_selection(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(text) = self.selected_pane_text() else {
+            return;
+        };
+        let Some(pane) = self.pane_selection.as_ref().map(|s| s.pane) else {
+            return;
+        };
+        self.write_pane_clipboard(text, pane, t!("preview.copied_selection").to_string(), cx);
+    }
+
+    fn select_all_in_pane(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(item_id) = self.selected_item.as_ref().map(|it| it.summary.id) else {
+            return;
+        };
+        let pane = match self.pane_selection.as_ref() {
+            Some(sel) if sel.item_id == item_id => sel.pane,
+            _ => match self.pane_menu.as_ref() {
+                Some(menu) if menu.item_id == item_id => menu.pane,
+                _ => return,
+            },
+        };
+        let Some(len) = pane_source(
+            self.selected_item.as_ref(),
+            self.prepared_preview.as_ref(),
+            pane,
+        )
+        .map(str::len) else {
+            return;
+        };
+        self.pane_selection = Some(PaneSelection {
+            item_id,
+            pane,
+            anchor: 0,
+            head: len,
+            drag: None,
+        });
+        cx.notify();
+    }
+
+    /// Copies the JSON key, value or bracketed block at `offset` of the formatted text.
+    fn copy_json_token_at(&mut self, offset: usize, cx: &mut Context<'_, Self>) {
+        let Some((text, label)) = self.prepared_preview.as_ref().and_then(|prep| {
+            let view = prep.json_fold.as_ref()?;
+            let token = view.clickable.token_at(offset)?;
+            let text = json_copy_text(&prep.code_formatted, token)?;
+            let label = match token.kind {
+                JsonTokenKind::Key => t!("preview.copied_key"),
+                JsonTokenKind::Open(FoldKind::Object) => t!("preview.copied_object"),
+                JsonTokenKind::Open(FoldKind::Array) => t!("preview.copied_array"),
+                _ => t!("preview.copied_value"),
+            };
+            Some((text, label.to_string()))
+        }) else {
+            return;
+        };
+        self.write_pane_clipboard(text, PaneKind::Code, label, cx);
+    }
+
+    /// Writes text copied from a pane through the platform bridge, whose self-write suppressor
+    /// keeps it out of the history, and shows the pane's confirmation.
+    fn write_pane_clipboard(
+        &mut self,
+        text: String,
+        pane: PaneKind,
+        toast: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let payload = ClipboardPayload::Text { plain: text };
+        if let Err(err) = PlatformBridge::write_clipboard(self.runtime.platform.as_ref(), &payload)
+        {
+            tracing::warn!(error = %err, "preview pane copy failed");
+            return;
+        }
+        let Some(item_id) = self.selected_item.as_ref().map(|it| it.summary.id) else {
+            return;
+        };
+        self.pane_toast = Some((item_id, pane, toast, Instant::now()));
+        cx.notify();
+        self.pane_toast_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(PANE_TOAST_MS + 20))
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                if panel.pane_toast.as_ref().is_some_and(|(_, _, _, at)| {
+                    at.elapsed() >= Duration::from_millis(PANE_TOAST_MS)
+                }) {
+                    panel.pane_toast = None;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Right-click menu of a selectable pane: copy selection / select all.
+    fn render_pane_menu_overlay(
+        &self,
+        slim_visual: bool,
+        palette: &ThemePalette,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<AnyElement> {
+        let menu = self.pane_menu.as_ref()?;
+        let has_selection = self
+            .pane_selection
+            .as_ref()
+            .is_some_and(|s| s.item_id == menu.item_id && s.pane == menu.pane && !s.is_empty());
+        let win_w = if slim_visual {
+            LayoutSpec::WINDOW_SLIM_WIDTH
+        } else {
+            LayoutSpec::WINDOW_DUAL_WIDTH
+        };
+        let win_h = LayoutSpec::WINDOW_HEIGHT;
+        let menu_w = 128.0_f32;
+        let est_h = 64.0_f32;
+        let shadow_margin = crate::shell::WINDOW_SHADOW_MARGIN;
+        let left = (f32::from(menu.position.x) - shadow_margin)
+            .clamp(8.0, (win_w - menu_w - 8.0).max(8.0));
+        let top =
+            (f32::from(menu.position.y) - shadow_margin).clamp(8.0, (win_h - est_h - 8.0).max(8.0));
+        let copy_fg = if has_selection {
+            palette.text_primary
+        } else {
+            palette.text_muted
+        };
+
+        let card = div()
+            .id("pane-menu-card")
+            .occlude()
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(menu_w))
+            .rounded(px(9.0))
+            .bg(palette.bg_surface)
+            .shadow(palette.window_shadows())
+            .p(px(4.0))
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(ctx_menu_item(
+                "pane-menu-copy",
+                IconName::Copy,
+                &t!("preview.select_copy"),
+                copy_fg,
+                palette,
+                cx.listener(move |this, _, _, cx| {
+                    this.pane_menu = None;
+                    if has_selection {
+                        this.copy_pane_selection(cx);
+                    }
+                    cx.notify();
+                }),
+            ))
+            .child(ctx_menu_item(
+                "pane-menu-select-all",
+                IconName::TextCursor,
+                &t!("preview.select_all"),
+                palette.text_primary,
+                palette,
+                cx.listener(|this, _, _, cx| {
+                    this.select_all_in_pane(cx);
+                    this.pane_menu = None;
+                    cx.notify();
+                }),
+            ));
+
+        Some(
+            div()
+                .id("pane-menu-backdrop")
+                .occlude()
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.pane_menu = None;
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, _, cx| {
+                        this.pane_menu = None;
+                        cx.notify();
+                    }),
+                )
+                .child(card)
+                .into_any_element(),
         )
     }
 

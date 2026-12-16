@@ -11,10 +11,12 @@ pub mod config;
 pub mod image_export;
 pub mod inspector;
 pub mod json_fold;
+pub mod json_tokens;
 pub mod paths;
 pub mod pinyin_index;
 pub mod search;
 pub mod service;
+pub mod text_select;
 pub mod vault_service;
 
 pub use archive::{CbxArchive, CbxExportStats, CbxImportStats};

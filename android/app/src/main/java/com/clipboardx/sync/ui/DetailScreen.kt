@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -430,11 +431,14 @@ private fun CodeMain(
             ) {
                 items(rows, key = { it.number }) { line ->
                     Row {
-                        Text(
-                            line.number.toString(),
-                            fontFamily = MonoFont, fontSize = 11.sp, lineHeight = 18.sp, color = p.textMuted, textAlign = TextAlign.End,
-                            modifier = Modifier.widthIn(min = (digits * 7 + 2).dp),
-                        )
+                        // Line numbers stay out of a selection, matching the desktop gutter.
+                        DisableSelection {
+                            Text(
+                                line.number.toString(),
+                                fontFamily = MonoFont, fontSize = 11.sp, lineHeight = 18.sp, color = p.textMuted, textAlign = TextAlign.End,
+                                modifier = Modifier.widthIn(min = (digits * 7 + 2).dp),
+                            )
+                        }
                         Spacer(Modifier.width(6.dp))
                         if (blocks.isNotEmpty()) {
                             Box(Modifier.size(width = 14.dp, height = 18.dp), contentAlignment = Alignment.Center) {
@@ -455,10 +459,12 @@ private fun CodeMain(
                         val fb = line.block
                         if (line.folded && fb != null) {
                             val b: FoldBlock = fb
-                            Text(
-                                tr(if (b.isObject) "preview.fold_keys" else "preview.fold_items", "count" to b.children),
-                                fontSize = 11.sp, lineHeight = 18.sp, color = p.textMuted, modifier = Modifier.padding(start = 6.dp),
-                            )
+                            DisableSelection {
+                                Text(
+                                    tr(if (b.isObject) "preview.fold_keys" else "preview.fold_items", "count" to b.children),
+                                    fontSize = 11.sp, lineHeight = 18.sp, color = p.textMuted, modifier = Modifier.padding(start = 6.dp),
+                                )
+                            }
                         }
                     }
                 }

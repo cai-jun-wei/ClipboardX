@@ -357,6 +357,14 @@ pub fn input_shield(id: impl Into<ElementId>, inner: AnyElement) -> AnyElement {
         .into_any_element()
 }
 
+/// Claims the current left-button press for in-window text selection: the window must not start
+/// a blind drag from it. Call from a mouse-down handler that then stops propagation.
+pub fn shield_blind_drag() {
+    BLIND_DRAG_SHIELDED.store(true, Ordering::Release);
+    BLIND_DRAG_ACTIVE.store(false, Ordering::Release);
+    BLIND_DRAG_CONSUMED.store(false, Ordering::Release);
+}
+
 /// Returns whether a blind window drag is currently in progress.
 pub fn is_blind_dragging() -> bool {
     BLIND_DRAG_ACTIVE.load(Ordering::Acquire)
