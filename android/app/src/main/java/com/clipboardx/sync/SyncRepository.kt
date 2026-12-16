@@ -210,7 +210,7 @@ object SyncRepository {
                 ClipPayload.Text(item.text ?: return@runCatching)
             }
             val ts = item.createdAt.let { if (it in 1_000_000_000_000L..System.currentTimeMillis()) it else System.currentTimeMillis() }
-            App.history.ingest(payload, source, prefs.retention, now = ts)
+            App.history.ingest(payload, source, prefs.retention, now = ts, local = false)
         }.onFailure { Log.w(TAG, "ingest of remote item #${item.id} failed", it) }
     }
 

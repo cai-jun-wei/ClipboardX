@@ -120,11 +120,22 @@ class HistoryRepository(private val context: Context, val db: ClipDatabase) {
         policy: RetentionPolicy,
         now: Long = System.currentTimeMillis(),
         sourceAppId: String? = null,
+        local: Boolean = true,
     ): Long? {
         val built = buildRecord(payload, sourceApp, policy, now) ?: return null
         val rec = if (sourceAppId != null) built.copy(sourceAppId = sourceAppId) else built
+        // Marked before the write so the list sees the mark on the very first emission.
+        synchronized(localWrites) { if (local) localWrites[rec.contentHash] = rec.updatedAt else localWrites.remove(rec.contentHash) }
         return upsert(rec)
     }
+
+    /** content hash → updated_at of the clips this phone wrote itself (not received from another device). */
+    private val localWrites = object : LinkedHashMap<String, Long>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?) = size > 64
+    }
+
+    /** Whether this row's latest write came from this phone (the + button, a local copy, share…). */
+    fun isLocalWrite(s: ClipSummary): Boolean = synchronized(localWrites) { localWrites[s.contentHash] == s.updatedAtMs }
 
     private suspend fun upsert(rec: ClipEntity): Long {
         val existing = dao.byHash(rec.contentHash)

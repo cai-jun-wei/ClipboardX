@@ -1,5 +1,10 @@
 package com.clipboardx.sync.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,10 +27,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Star
@@ -49,9 +57,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -64,6 +74,7 @@ import androidx.compose.ui.unit.sp
 import com.clipboardx.core.ClipKind
 import com.clipboardx.core.ClipSummary
 import com.clipboardx.core.FilterTab
+import com.clipboardx.core.NewItemsTracker
 import com.clipboardx.core.PinMove
 import com.clipboardx.core.SearchCandidate
 import com.clipboardx.core.SmartSubtype
@@ -76,6 +87,7 @@ import com.clipboardx.sync.SyncStatus
 import com.clipboardx.sync.data.GroupEntity
 import com.clipboardx.sync.tr
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -158,8 +170,38 @@ fun HomeScreen(
     val paired = remember(prefsVersion) { prefs.isPaired }
     val tapToCopy = remember(prefsVersion) { prefs.tapToCopy }
 
+    // New-items handling: Compose keeps the first visible key anchored when rows are added above
+    // it, so new clips stay off-screen. Pin to the top when the user was there; otherwise show
+    // the 「↑ N 条新内容」 pill. The tracker resets when the tab, search or group changes.
+    val listState = rememberLazyListState()
+    val tracker = remember { NewItemsTracker() }
+    var newCount by remember { mutableStateOf(0) }
+    fun listAtTop() = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= AT_TOP_SLOP_PX
+
     LaunchedEffect(rows, tab, query, groupId) {
-        results = withContext(Dispatchers.Default) { App.history.query(rows, tab, groupId, query) }
+        val next = withContext(Dispatchers.Default) { App.history.query(rows, tab, groupId, query) }
+        // Read the position before the new rows are laid out (afterwards the anchor has moved).
+        val atTop = listAtTop()
+        val decision = tracker.onList(Triple(tab, query, groupId), next, atTop, App.history::isLocalWrite)
+        if (decision == NewItemsTracker.Decision.ScrollToTop && atTop) listState.requestScrollToItem(0)
+        results = next
+        when (decision) {
+            NewItemsTracker.Decision.ScrollToTop -> {
+                newCount = 0
+                if (!atTop) listState.animateScrollToItem(0)
+            }
+            is NewItemsTracker.Decision.ShowPill -> newCount = decision.count
+            NewItemsTracker.Decision.None -> newCount = tracker.pendingCount
+        }
+    }
+    // Scrolling back to the top by hand counts as having seen the new clips.
+    LaunchedEffect(listState) {
+        snapshotFlow { listAtTop() }.distinctUntilChanged().collect { top ->
+            if (top && tracker.pendingCount > 0) {
+                tracker.markAllSeen(results)
+                newCount = 0
+            }
+        }
     }
 
     fun copy(s: ClipSummary, plain: Boolean = false, andReturn: Boolean = false) {
@@ -264,31 +306,43 @@ fun HomeScreen(
                 DetailIdle(Modifier.fillMaxSize(), tr("search.empty_title"), tr("search.empty_hint") + "\n\n" + tr("search.syntax_hint"))
             } else {
                 val groupNames = remember(groups) { groups.associate { it.id to it.name } }
-                ClipList(
-                    results = results,
-                    query = query,
-                    activeId = active,
-                    selection = selection,
-                    groupNames = groupNames,
-                    compact = compact,
-                    paired = paired,
-                    onClick = { s ->
-                        when {
-                            selection.isNotEmpty() -> if (s.id in selection) selection.remove(s.id) else selection.add(s.id)
-                            tapToCopy || compact -> copy(s)
-                            wide -> activeId = s.id
-                            else -> onOpenDetail(s.id)
-                        }
-                    },
-                    onLongClickCompact = { s -> copy(s, plain = true) },
-                    onMenu = { s, a ->
-                        if (a == RowMenuAction.Detail && wide) {
-                            activeId = s.id
-                        } else {
-                            onMenu(s, a)
-                        }
-                    },
-                )
+                Box(Modifier.fillMaxSize()) {
+                    ClipList(
+                        state = listState,
+                        results = results,
+                        query = query,
+                        activeId = active,
+                        selection = selection,
+                        groupNames = groupNames,
+                        compact = compact,
+                        paired = paired,
+                        onClick = { s ->
+                            when {
+                                selection.isNotEmpty() -> if (s.id in selection) selection.remove(s.id) else selection.add(s.id)
+                                tapToCopy || compact -> copy(s)
+                                wide -> activeId = s.id
+                                else -> onOpenDetail(s.id)
+                            }
+                        },
+                        onLongClickCompact = { s -> copy(s, plain = true) },
+                        onMenu = { s, a ->
+                            if (a == RowMenuAction.Detail && wide) {
+                                activeId = s.id
+                            } else {
+                                onMenu(s, a)
+                            }
+                        },
+                    )
+                    NewItemsPill(
+                        count = newCount,
+                        onClick = {
+                            tracker.markAllSeen(results)
+                            newCount = 0
+                            scope.launch { listState.animateScrollToItem(0) }
+                        },
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp),
+                    )
+                }
             }
         }
     }
@@ -400,6 +454,7 @@ fun HomeLayout(
 
 @Composable
 fun ClipList(
+    state: LazyListState,
     results: List<ClipSummary>,
     query: String,
     activeId: Long?,
@@ -412,7 +467,7 @@ fun ClipList(
     onMenu: (ClipSummary, RowMenuAction) -> Unit,
 ) {
     var menuFor by remember { mutableStateOf<Long?>(null) }
-    LazyColumn(Modifier.fillMaxSize().testTag("clip-list"), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+    LazyColumn(Modifier.fillMaxSize().testTag("clip-list"), state = state, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
         itemsIndexed(results, key = { _, s -> s.id }) { ix, s ->
             Box(Modifier.animateItem()) {
                 ClipRow(
@@ -436,6 +491,40 @@ fun ClipList(
                     RowContextMenu(s, compact, paired, onDismiss = { menuFor = null }) { a -> menuFor = null; onMenu(s, a) }
                 }
             }
+        }
+    }
+}
+
+/** Within this many pixels of the first row still counts as "at the top" of the list. */
+private const val AT_TOP_SLOP_PX = 24
+
+/** Floating 「↑ N 条新内容」 pill over the top of the list; tapping it scrolls to the newest clip. */
+@Composable
+fun NewItemsPill(count: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val p = LocalCx.current
+    // Keep the last count on screen while the pill animates out.
+    val last = remember { intArrayOf(0) }
+    if (count > 0) last[0] = count
+    val shown = last[0]
+    AnimatedVisibility(
+        visible = count > 0,
+        modifier = modifier,
+        enter = fadeIn() + slideInVertically { -it },
+        exit = fadeOut() + slideOutVertically { -it },
+    ) {
+        Row(
+            Modifier
+                .shadow(6.dp, CircleShape)
+                .clip(CircleShape)
+                .background(p.blue)
+                .clickable(onClickLabel = tr("home.new_items_jump"), onClick = onClick)
+                .padding(start = 12.dp, end = 14.dp, top = 7.dp, bottom = 7.dp)
+                .testTag("new-items-pill"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Default.ArrowUpward, null, Modifier.size(15.dp), tint = p.onPrimary)
+            Spacer(Modifier.width(5.dp))
+            Text(tr("home.new_items", "count" to shown), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = p.onPrimary, maxLines = 1)
         }
     }
 }

@@ -32,6 +32,8 @@ object I18n {
         "app.tagline" to ("跨平台离线极客剪贴板" to "Cross-platform offline clipboard"),
         "search.placeholder" to ("搜索剪贴板、账号或拼音…" to "Search clips, accounts or pinyin…"),
         "search.count_items" to ("%{count} 条" to "%{count} items"),
+        "home.new_items" to ("%{count} 条新内容" to "%{count} new"),
+        "home.new_items_jump" to ("回到顶部查看新内容" to "Jump to the newest clips"),
         "search.empty_title" to ("暂无匹配记录" to "No matching clips"),
         "search.empty_hint" to ("复制内容后回到 ClipboardX、点磁贴/通知按钮、分享到 ClipboardX 或打开悬浮球即可记录；在设置 → 常规里开启“后台捕获（无障碍）”可自动记录" to
             "Copy something, then return to ClipboardX, tap the tile / notification action, share to ClipboardX or open the bubble; turn on background capture (accessibility) in Settings → General to record automatically"),
