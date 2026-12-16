@@ -66,6 +66,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("send_images", true)
         set(v) = edit { putBoolean("send_images", v) }
 
+    /** 新截屏自动发送到其他设备（需要相册读取权限，默认关闭） */
+    var autoSyncScreenshots: Boolean
+        get() = sp.getBoolean("auto_sync_screenshots", false)
+        set(v) = edit { putBoolean("auto_sync_screenshots", v) }
+
     /** 上次发送或收到的剪贴板指纹，避免重复发送 */
     var lastClipFingerprint: String
         get() = sp.getString("last_fp", "") ?: ""

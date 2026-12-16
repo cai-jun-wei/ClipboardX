@@ -28,6 +28,7 @@ import kotlinx.coroutines.launch
 class SyncService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var clipListener: ClipboardManager.OnPrimaryClipChangedListener? = null
+    private lateinit var screenshots: ScreenshotSync
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -43,6 +44,11 @@ class SyncService : Service() {
         }
         SyncRepository.hold(HOLDER)
         registerClipListener()
+        screenshots = ScreenshotSync(this, scope)
+        // Follows the settings toggle and pairing while the service runs.
+        scope.launch {
+            App.prefs.version.collect { updateScreenshotWatcher() }
+        }
         scope.launch {
             combine(SyncRepository.status, SyncRepository.latestRemote) { st, item -> st to item }
                 .collect { (st, item) ->
@@ -81,10 +87,21 @@ class SyncService : Service() {
         clipListener = l
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    private fun updateScreenshotWatcher() {
+        val p = App.prefs
+        val want = p.autoSyncScreenshots && p.isPaired && ScreenshotSync.access(this) != MediaAccess.Denied
+        if (want) screenshots.start() else screenshots.stop()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Called again by applyServices(), e.g. right after the photo permission was granted.
+        if (::screenshots.isInitialized) updateScreenshotWatcher()
+        return START_STICKY
+    }
 
     override fun onDestroy() {
         clipListener?.let { getSystemService(ClipboardManager::class.java)?.removePrimaryClipChangedListener(it) }
+        if (::screenshots.isInitialized) screenshots.stop()
         SyncRepository.release(HOLDER)
         scope.cancel()
         super.onDestroy()

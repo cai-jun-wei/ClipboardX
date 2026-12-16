@@ -29,7 +29,9 @@ use clipboardx_platform::{
     sync_launch_at_startup,
 };
 use clipboardx_storage::{BlobStore, HistoryStore, OsSecretStore, VaultStore, crypto::CryptoKeys};
-use clipboardx_sync::{RemoteClip, SyncEngine, SyncParams, SyncStatus, generate_device_id};
+use clipboardx_sync::{
+    RemoteClip, SyncEngine, SyncParams, SyncStatus, WrittenImageGuard, generate_device_id,
+};
 use clipboardx_updater::{
     GitHubUpdateClient, apply_atomic_binary_replacement, can_self_update_directory,
     cleanup_stale_backup, download_release,
@@ -173,6 +175,9 @@ pub struct AppRuntime {
     image_cache: RefCell<SharedImageLruCache>,
     _watcher: Mutex<Option<ClipboardWatcherHandle>>,
     sync_engine: Arc<Mutex<Option<SyncEngine>>>,
+    /// Keeps an image received from another device and written to the clipboard from being
+    /// captured again as a second history item when the watcher reads it back.
+    written_images: WrittenImageGuard,
     ui_rx: Mutex<Receiver<UiEvent>>,
     ui_tx: Sender<UiEvent>,
 }
@@ -241,8 +246,10 @@ impl AppRuntime {
         );
 
         let sync_engine: Arc<Mutex<Option<SyncEngine>>> = Arc::new(Mutex::new(None));
+        let written_images = WrittenImageGuard::new();
         let watcher = {
             let sync_slot = Arc::clone(&sync_engine);
+            let readback_guard = written_images.clone();
             let service = service.clone();
             let config_arc = Arc::clone(&shared_config);
             let paused_flag = Arc::clone(&paused);
@@ -254,6 +261,11 @@ impl AppRuntime {
                 suppressor.clone(),
                 Box::new(move |event| {
                     if paused_flag.load(Ordering::Acquire) {
+                        return;
+                    }
+                    // An image we just wrote from another device, not a new copy: no history
+                    // item, and no upload back to the relay.
+                    if readback_guard.take_readback(&event.payload) {
                         return;
                     }
                     let cfg_snap = config_arc
@@ -390,6 +402,7 @@ impl AppRuntime {
             image_cache: RefCell::new((HashMap::new(), VecDeque::new())),
             _watcher: Mutex::new(watcher),
             sync_engine,
+            written_images,
             ui_rx: Mutex::new(ui_rx),
             ui_tx,
         });
@@ -435,6 +448,7 @@ impl AppRuntime {
         let config = Arc::clone(&self.config);
         let tx = self.ui_tx.clone();
         let suppressor = self.suppressor.clone();
+        let written_images = self.written_images.clone();
         let on_remote = Box::new(move |clip: RemoteClip| {
             let cfg = config
                 .lock()
@@ -449,10 +463,11 @@ impl AppRuntime {
             if let Err(err) = service.ingest_event(event, &cfg) {
                 tracing::warn!(error = %err, "sync item ingestion failed");
             }
-            if cfg.sync.auto_write_clipboard
-                && let Err(err) = write_clipboard_payload(&clip.payload, &suppressor)
-            {
-                tracing::warn!(error = %err, "sync clipboard write failed");
+            if cfg.sync.writes_remote_to_clipboard(clip.payload.kind()) {
+                written_images.mark(&clip.payload);
+                if let Err(err) = write_clipboard_payload(&clip.payload, &suppressor) {
+                    tracing::warn!(error = %err, "sync clipboard write failed");
+                }
             }
             let _ = tx.send(UiEvent::HistoryUpdated);
         });

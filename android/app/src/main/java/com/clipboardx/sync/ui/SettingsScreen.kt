@@ -77,6 +77,7 @@ import com.clipboardx.sync.Api
 import com.clipboardx.sync.App
 import com.clipboardx.sync.BuildConfig
 import com.clipboardx.sync.I18n
+import com.clipboardx.sync.MediaAccess
 import com.clipboardx.sync.Prefs
 import com.clipboardx.sync.SyncRepository
 import com.clipboardx.sync.SyncStatus
@@ -104,6 +105,9 @@ interface SettingsHost {
     fun requestIgnoreBatteryOptimizations()
     fun openLaunchManagement()
     fun openAppDetails()
+    fun screenshotAccess(): MediaAccess
+    /** Asks for photo access (READ_MEDIA_IMAGES / READ_EXTERNAL_STORAGE) and reports what was granted. */
+    fun requestScreenshotAccess(onResult: (MediaAccess) -> Unit)
 }
 
 enum class SettingsSection(val i18nKey: String) {
@@ -601,6 +605,7 @@ private fun SyncSection(host: SettingsHost) {
     SwitchRow(tr("settings.sync.auto_write"), null, p.autoCopy) { p.autoCopy = it }
     SwitchRow(tr("settings.sync.auto_send"), null, p.autoSendOnOpen) { p.autoSendOnOpen = it }
     SwitchRow(tr("settings.sync.send_images"), null, p.sendImages) { p.sendImages = it }
+    ScreenshotSyncRow(host)
     if (p.isPaired) {
         TextButton(onClick = {
             scope.launch {
@@ -608,6 +613,50 @@ private fun SyncSection(host: SettingsHost) {
                     .onFailure { App.toast(I18n.t("toast.send_failed", "msg" to it.message)) }
             }
         }) { Text(tr("settings.sync.clear_remote"), color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+/** 自动同步截图：开启时申请相册读取权限；Android 14 只允许部分照片时提示改为允许全部。 */
+@Composable
+private fun ScreenshotSyncRow(host: SettingsHost) {
+    val p = App.prefs
+    val v by p.version.collectAsState()
+    var resumeTick by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumeTick++ }
+    val access = remember(resumeTick, v) { host.screenshotAccess() }
+    SwitchRow(
+        tr("settings.sync.auto_screenshots"),
+        tr("settings.sync.auto_screenshots_sub"),
+        p.autoSyncScreenshots && access != MediaAccess.Denied,
+    ) { on ->
+        when {
+            !on -> {
+                p.autoSyncScreenshots = false
+                host.applyServices()
+            }
+            !p.isPaired -> App.toast(I18n.t("settings.sync.screenshots_need_pair"))
+            access == MediaAccess.Full -> {
+                p.autoSyncScreenshots = true
+                host.applyServices()
+            }
+            else -> host.requestScreenshotAccess { granted ->
+                if (granted == MediaAccess.Denied) {
+                    p.autoSyncScreenshots = false
+                    App.toast(I18n.t("settings.sync.screenshots_denied"))
+                } else {
+                    p.autoSyncScreenshots = true
+                }
+                host.applyServices()
+            }
+        }
+    }
+    if (p.autoSyncScreenshots && access == MediaAccess.Partial) {
+        Text(
+            tr("settings.sync.screenshots_partial"),
+            style = MaterialTheme.typography.bodySmall,
+            color = LocalExtraColors.current.amber,
+        )
+        TextButton(onClick = { host.openAppDetails() }) { Text(tr("settings.sync.screenshots_open_permission")) }
     }
 }
 

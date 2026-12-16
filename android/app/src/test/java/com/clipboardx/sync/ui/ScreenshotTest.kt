@@ -27,6 +27,7 @@ import com.clipboardx.sync.App
 import com.clipboardx.sync.ClipPayload
 import com.clipboardx.sync.I18n
 import com.clipboardx.sync.LocalI18nTick
+import com.clipboardx.sync.MediaAccess
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.github.takahirom.roborazzi.captureScreenRoboImage
@@ -70,6 +71,8 @@ class ScreenshotTest {
         override fun requestIgnoreBatteryOptimizations() {}
         override fun openLaunchManagement() {}
         override fun openAppDetails() {}
+        override fun screenshotAccess() = MediaAccess.Denied
+        override fun requestScreenshotAccess(onResult: (MediaAccess) -> Unit) = onResult(MediaAccess.Denied)
     }
 
     private data class Ids(val json: Long, val code: Long, val text: Long, val image: Long, val url: Long)

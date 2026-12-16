@@ -13,6 +13,12 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- 保持后台运行：请求忽略电池优化（用户在系统对话框里确认） -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 自动同步截图（默认关闭）：读取相册里新出现的截图并发送到电脑 -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
 
     <!-- 历史里显示复制来源应用的名称（无障碍后台捕获、分享） -->
     <queries>
@@ -105,7 +111,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps a WebSocket open to receive clipboard items synced from the user's other devices and offers a capture-clipboard action." />
+                android:value="Keeps a WebSocket open to receive clipboard items synced from the user's other devices, offers a capture-clipboard action, and (when the user turns it on) sends new screenshots to their computer." />
         </service>
 
         <service

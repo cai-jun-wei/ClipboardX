@@ -35,6 +35,9 @@ const WS_FAILS_BEFORE_POLL: u32 = 2;
 const MAX_UPLOAD_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_UPLOAD_TEXT_BYTES: usize = 256 * 1024;
 const ECHO_WINDOW: Duration = Duration::from_secs(8);
+/// How long after writing a received image a clipboard read of the same size counts as
+/// reading that write back. Covers slow clipboard reads of large (long) screenshots.
+const READBACK_WINDOW: Duration = Duration::from_secs(6);
 
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
@@ -360,6 +363,57 @@ impl EchoGuard {
             } else {
                 break;
             }
+        }
+    }
+}
+
+/// Remembers the last image written to the clipboard from another device.
+///
+/// The OS re-encodes clipboard images, so the bytes read back never match the bytes
+/// written and the watcher's hash-based self-write suppression misses them. Image
+/// dimensions survive re-encoding, so a same-size read shortly after the write is
+/// treated as the write coming back rather than a new copy.
+#[derive(Debug, Clone, Default)]
+pub struct WrittenImageGuard {
+    last: Arc<Mutex<Option<(u32, u32, Instant)>>>,
+}
+
+impl WrittenImageGuard {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records an image about to be written to the clipboard.
+    pub fn mark(&self, payload: &ClipboardPayload) {
+        if let ClipboardPayload::Image { width, height, .. } = payload
+            && let Ok(mut g) = self.last.lock()
+        {
+            *g = Some((*width, *height, Instant::now()));
+        }
+    }
+
+    /// `true` once for a captured image that is the marked write read back.
+    pub fn take_readback(&self, payload: &ClipboardPayload) -> bool {
+        let ClipboardPayload::Image { width, height, .. } = payload else {
+            return false;
+        };
+        let Ok(mut g) = self.last.lock() else {
+            return false;
+        };
+        match *g {
+            Some((w, h, at)) if at.elapsed() <= READBACK_WINDOW => {
+                if (w, h) == (*width, *height) {
+                    *g = None;
+                    true
+                } else {
+                    false
+                }
+            }
+            Some(_) => {
+                *g = None;
+                false
+            }
+            None => false,
         }
     }
 }
@@ -719,6 +773,44 @@ fn run_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn image(width: u32, height: u32) -> ClipboardPayload {
+        ClipboardPayload::Image {
+            png_bytes: vec![1, 2, 3],
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn written_image_readback_is_recognized_once() {
+        let guard = WrittenImageGuard::new();
+        assert!(!guard.take_readback(&image(1080, 2400)));
+        guard.mark(&image(1080, 2400));
+        // A different image copied meanwhile is a real copy.
+        assert!(!guard.take_readback(&image(800, 600)));
+        // Text never matches.
+        assert!(!guard.take_readback(&ClipboardPayload::Text {
+            plain: "x".to_owned()
+        }));
+        // Re-encoded bytes, same size: the write coming back.
+        let readback = ClipboardPayload::Image {
+            png_bytes: vec![9, 9],
+            width: 1080,
+            height: 2400,
+        };
+        assert!(guard.take_readback(&readback));
+        // Consumed: copying the same screenshot again later is recorded.
+        assert!(!guard.take_readback(&readback));
+    }
+
+    #[test]
+    fn long_screenshot_sizes_are_kept_apart() {
+        let guard = WrittenImageGuard::new();
+        guard.mark(&image(1080, 9600));
+        assert!(!guard.take_readback(&image(1080, 2400)));
+        assert!(guard.take_readback(&image(1080, 9600)));
+    }
 
     #[test]
     fn base_url_adds_scheme_and_rejects_others() {

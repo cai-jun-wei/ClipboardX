@@ -253,6 +253,14 @@ object I18n {
         "settings.sync.auto_write" to ("收到后自动写入剪贴板" to "Write received clips to the clipboard"),
         "settings.sync.auto_send" to ("记录到新内容时自动发送" to "Send newly captured clips automatically"),
         "settings.sync.send_images" to ("同步图片" to "Sync images"),
+        "settings.sync.auto_screenshots" to ("自动同步截图" to "Sync screenshots automatically"),
+        "settings.sync.auto_screenshots_sub" to ("截屏后自动发送到电脑（需要读取相册权限，并保持“后台常驻通知”开启）" to
+            "Send each new screenshot to your computer (needs photo access and the background notification turned on)"),
+        "settings.sync.screenshots_partial" to ("只允许了部分照片，新截图读不到。请在系统权限里把“照片和视频”改为“始终允许所有”" to
+            "Only selected photos are allowed, so new screenshots can't be read. In system permissions, set Photos and videos to Always allow all"),
+        "settings.sync.screenshots_denied" to ("没有读取相册的权限，自动同步截图已关闭" to "No photo access, so screenshot sync is off"),
+        "settings.sync.screenshots_need_pair" to ("配对后才能同步截图" to "Pair a device first to sync screenshots"),
+        "settings.sync.screenshots_open_permission" to ("打开权限设置" to "Open permission settings"),
         "settings.sync.status_stopped" to ("未连接" to "Disconnected"),
         "settings.sync.status_connecting" to ("正在连接…" to "Connecting…"),
         "settings.sync.status_connected" to ("已连接" to "Connected"),
@@ -280,6 +288,7 @@ object I18n {
         "settings.about.signing_note" to ("APK 使用仓库内固定的调试签名，可直接覆盖升级 0.4.0 及以后的版本" to
             "The APK is signed with the repository's fixed debug key, so it updates in place from 0.4.0 on"),
         "toast.saved" to ("已记入历史" to "Saved to history"),
+        "toast.screenshot_sent" to ("截图已发送到其他设备" to "Screenshot sent to your other devices"),
         "toast.nothing" to ("剪贴板是空的" to "The clipboard is empty"),
         "toast.ignored_sensitive" to ("敏感内容已忽略" to "Sensitive content ignored"),
         "toast.ignored_app" to ("来自黑名单应用，已忽略" to "Ignored: the app is on the blacklist"),

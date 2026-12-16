@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{ThemeId, ThemeMode};
+use crate::{ClipKind, ThemeId, ThemeMode};
 
 /// Supported UI locales.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -290,8 +290,11 @@ pub struct SyncSettings {
     /// Random per-install id used to skip echoes of this device's own uploads.
     pub device_id: String,
     pub device_name: String,
-    /// Write items received from other devices straight into the system clipboard.
+    /// Write text received from other devices straight into the system clipboard.
     pub auto_write_clipboard: bool,
+    /// Write images received from other devices (phone screenshots) straight into the
+    /// system clipboard. Images follow this switch instead of `auto_write_clipboard`.
+    pub auto_copy_remote_images: bool,
     /// Upload copied images as well as text.
     pub send_images: bool,
 }
@@ -305,6 +308,7 @@ impl Default for SyncSettings {
             device_id: String::new(),
             device_name: String::new(),
             auto_write_clipboard: true,
+            auto_copy_remote_images: true,
             send_images: true,
         }
     }
@@ -316,6 +320,14 @@ impl SyncSettings {
         self.enabled
             && !self.server_url.trim().is_empty()
             && is_valid_pair_code(&normalize_pair_code(&self.pair_code))
+    }
+
+    /// Whether an item received from another device goes straight into the system clipboard.
+    pub fn writes_remote_to_clipboard(&self, kind: ClipKind) -> bool {
+        match kind {
+            ClipKind::Image => self.auto_copy_remote_images,
+            ClipKind::Text | ClipKind::RichText | ClipKind::Files => self.auto_write_clipboard,
+        }
     }
 }
 
@@ -435,6 +447,22 @@ mod tests {
         assert!(!ready.is_ready());
         let defaults = SyncSettings::default();
         assert!(defaults.send_images && defaults.auto_write_clipboard);
+        assert!(defaults.auto_copy_remote_images);
+    }
+
+    #[test]
+    fn remote_images_follow_their_own_switch() {
+        let mut s = SyncSettings {
+            auto_write_clipboard: false,
+            ..SyncSettings::default()
+        };
+        assert!(s.writes_remote_to_clipboard(ClipKind::Image));
+        assert!(!s.writes_remote_to_clipboard(ClipKind::Text));
+        s.auto_write_clipboard = true;
+        s.auto_copy_remote_images = false;
+        assert!(!s.writes_remote_to_clipboard(ClipKind::Image));
+        assert!(s.writes_remote_to_clipboard(ClipKind::Text));
+        assert!(s.writes_remote_to_clipboard(ClipKind::RichText));
     }
     use super::*;
 

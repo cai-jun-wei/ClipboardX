@@ -995,6 +995,7 @@ impl SettingsView {
         let rt_enable = Rc::clone(&self.runtime);
         let rt_write = Rc::clone(&self.runtime);
         let rt_images = Rc::clone(&self.runtime);
+        let rt_remote_images = Rc::clone(&self.runtime);
 
         let (status_text, status_color) = match self.runtime.sync_status() {
             SyncStatus::Stopped => (
@@ -1194,6 +1195,19 @@ impl SettingsView {
                         cx.listener(move |_, _, _, cx| {
                             rt_write.update_config(|c| {
                                 c.sync.auto_write_clipboard = !c.sync.auto_write_clipboard;
+                            });
+                            cx.notify();
+                        }),
+                    ))
+                    .child(clean_toggle_row(
+                        "toggle-sync-remote-images",
+                        &t!("settings.sync.auto_copy_images"),
+                        &t!("settings.sync.auto_copy_images_sub"),
+                        cfg.sync.auto_copy_remote_images,
+                        palette,
+                        cx.listener(move |_, _, _, cx| {
+                            rt_remote_images.update_config(|c| {
+                                c.sync.auto_copy_remote_images = !c.sync.auto_copy_remote_images;
                             });
                             cx.notify();
                         }),

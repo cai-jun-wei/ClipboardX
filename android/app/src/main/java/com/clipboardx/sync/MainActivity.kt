@@ -54,6 +54,11 @@ class MainActivity : FragmentActivity(), SettingsHost {
     private val importLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { importCallback?.invoke(it) }
     }
+    private var mediaCallback: ((MediaAccess) -> Unit)? = null
+    private val mediaLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        mediaCallback?.invoke(ScreenshotSync.access(this))
+        mediaCallback = null
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -177,6 +182,13 @@ class MainActivity : FragmentActivity(), SettingsHost {
 
     override fun openAppDetails() {
         runCatching { startActivity(KeepAlive.appDetails(this)) }
+    }
+
+    override fun screenshotAccess(): MediaAccess = ScreenshotSync.access(this)
+
+    override fun requestScreenshotAccess(onResult: (MediaAccess) -> Unit) {
+        mediaCallback = onResult
+        mediaLauncher.launch(ScreenshotSync.permissionsToRequest())
     }
 
     override fun openAutofillSettings() {
