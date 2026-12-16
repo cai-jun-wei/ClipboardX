@@ -156,6 +156,10 @@ interface ClipDao {
     @Query("SELECT * FROM clip_items ORDER BY updated_at DESC")
     suspend fun all(): List<ClipEntity>
 
+    /** Recent text rows for ClipboardX 输入法 (blocking: called on a ContentProvider binder thread). */
+    @Query("SELECT * FROM clip_items WHERE kind IN ('text', 'rich_text') ORDER BY updated_at DESC LIMIT :limit")
+    fun recentTextNow(limit: Int): List<ClipEntity>
+
     @Insert
     suspend fun insert(e: ClipEntity): Long
 

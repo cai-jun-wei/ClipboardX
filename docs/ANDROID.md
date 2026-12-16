@@ -71,6 +71,16 @@ The code lives in `android/`:
 * v0.3.x builds were signed with each CI runner's random debug key. Android refuses to update across different signatures, so **uninstall v0.3.x once before installing v0.4.0**. Only the sync settings are lost; v0.3.x had no history.
 * Because the key is public, anyone can sign an APK that installs over ClipboardX. Only install APKs from this repository's Releases (the in-app updater checks SHA-256 against the release's `SHA256SUMS.txt`).
 
+## ClipboardX keyboard bridge (v0.4.11)
+
+[ClipboardX keyboard](https://github.com/cai-jun-wei/ClipboardX-IME) (`com.cai.clipboardx.ime`, a CyIME fork) is an optional companion. The default input method may read the clipboard in the background on Android 10+, so the keyboard hands every text copy to this app, which saves it and uploads it through the normal sync path. The keyboard never syncs over the network itself.
+
+- IPC: `ImeBridgeProvider` (authority `com.clipboardx.sync.imebridge`), guarded by the signature permission `com.clipboardx.permission.IME_BRIDGE` and by a check that the caller is the current default input method (`Settings.Secure.DEFAULT_INPUT_METHOD`).
+- `call("hello")` → protocol, paired, device name, app version. `call("push_local", text)` → `sent` / `saved` / `duplicate` / `skipped` / `not_default_ime`. `query(content://com.clipboardx.sync.imebridge/recent?limit=100)` → `_id, text, content_hash, source_device, timestamp, is_remote`, newest first, text up to 64 KiB. The URI is notified when remote items arrive.
+- Echo guard: a text received from another device in the last 10 minutes, or equal to the app's last clipboard fingerprint, is answered `duplicate` and not re-sent. The keyboard applies the same rule on its side.
+- Remote rows carry `source_app_id = clipboardx:remote:<device id>`; rows from the keyboard carry `clipboardx:ime`.
+- Signing: both APKs are signed by `.github/scripts/clipboardx-sign.sh` (identical in both repositories). Without the `CX_SIGNING_KEY`, `CX_KEY_STORE_PASSWORD`, `CX_ALIAS`, `CX_KEY_PASSWORD` secrets the shared repository key is used; with them, APKs are rotated (v3 lineage, Android 9+) to the private key, so updates still install over existing installs and the public key loses the permission capability.
+
 ## Permissions
 
 | Permission | Why | When it is asked |

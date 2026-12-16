@@ -139,8 +139,18 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon assembleRelease
-          mkdir -p ../dist
-          cp app/build/outputs/apk/release/*.apk ../dist/clipboardx-android.apk
+      - name: Sign APK (key shared with ClipboardX 输入法)
+        # Same script as cai-jun-wei/ClipboardX-IME. Without the CX_* secrets the APK keeps the
+        # repository's shared key; with them it is rotated (v3 lineage) to the private key.
+        env:
+          OLD_KS: android/keystore/clipboardx-debug.jks
+          CX_SIGNING_KEY: ${{ secrets.CX_SIGNING_KEY }}
+          CX_KEY_STORE_PASSWORD: ${{ secrets.CX_KEY_STORE_PASSWORD }}
+          CX_ALIAS: ${{ secrets.CX_ALIAS }}
+          CX_KEY_PASSWORD: ${{ secrets.CX_KEY_PASSWORD }}
+        run: |
+          mkdir -p dist
+          bash .github/scripts/clipboardx-sign.sh "$(ls android/app/build/outputs/apk/release/*.apk | head -1)" dist/clipboardx-android.apk
       - uses: actions/upload-artifact@v4
         with:
           name: release-android

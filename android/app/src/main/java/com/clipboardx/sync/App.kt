@@ -48,6 +48,7 @@ class App : Application() {
             history = HistoryRepository(ctx, db)
             vault = VaultRepository(db.vault(), prefs)
             SyncRepository.init(ctx)
+            com.clipboardx.sync.ime.ImeBridge.init(ctx)
             initialized = true
             scope.launch { runCatching { history.prune(prefs.retention) } }
         }

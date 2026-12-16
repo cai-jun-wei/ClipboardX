@@ -159,6 +159,16 @@ object I18n {
         "settings.general.background" to ("后台常驻通知" to "Persistent notification"),
         "settings.general.background_sub" to ("保持同步连接，通知栏提供“记录剪贴板”按钮；Android 9 及以下可在后台自动记录" to
             "Keeps sync connected and adds a “Capture clipboard” action; on Android 9 and older it records in the background"),
+        "settings.ime.title" to ("ClipboardX 输入法" to "ClipboardX keyboard"),
+        "settings.ime.sub" to ("把 ClipboardX 输入法设为默认输入法后，它会在后台把你复制的文字交给 ClipboardX 同步（Android 10+ 普通应用读不到），并在键盘剪贴板里显示其他设备的内容。" to
+            "Set ClipboardX keyboard as your default keyboard: it hands every text you copy to ClipboardX for sync in the background (which ordinary apps cannot do on Android 10+) and shows items from your other devices in its clipboard panel."),
+        "settings.ime.connected" to ("输入法桥接：已连接（%{ago}）" to "Keyboard bridge: connected (%{ago})"),
+        "settings.ime.not_seen" to ("输入法桥接：已设为默认输入法，等待键盘首次连接（打开一次键盘即可）" to "Keyboard bridge: default keyboard set, waiting for it to connect (open the keyboard once)"),
+        "settings.ime.not_default" to ("输入法桥接：已安装，未设为默认输入法" to "Keyboard bridge: installed, not the default keyboard"),
+        "settings.ime.no_permission" to ("输入法桥接：签名不一致，请从 GitHub Releases 重新安装 ClipboardX 输入法" to "Keyboard bridge: signing key mismatch, reinstall ClipboardX keyboard from GitHub Releases"),
+        "settings.ime.not_installed" to ("输入法桥接：未安装 ClipboardX 输入法" to "Keyboard bridge: ClipboardX keyboard not installed"),
+        "settings.ime.choose" to ("选择输入法" to "Choose keyboard"),
+        "settings.ime.download" to ("下载 ClipboardX 输入法" to "Download ClipboardX keyboard"),
         "settings.general.bg_capture" to ("后台捕获（无障碍）" to "Background capture (accessibility)"),
         "settings.general.bg_capture_sub" to ("在其他应用里复制时自动记入历史；已配对且开启“自动发送”时同时同步到其他设备。在系统“无障碍”设置里开启“ClipboardX 后台捕获”即可" to
             "Saves what you copy in other apps to history, and syncs it when paired with auto-send on. Turn on “ClipboardX background capture” in the system Accessibility settings"),

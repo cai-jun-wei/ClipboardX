@@ -210,7 +210,10 @@ object SyncRepository {
                 ClipPayload.Text(item.text ?: return@runCatching)
             }
             val ts = item.createdAt.let { if (it in 1_000_000_000_000L..System.currentTimeMillis()) it else System.currentTimeMillis() }
-            App.history.ingest(payload, source, prefs.retention, now = ts, local = false)
+            // The marker survives in history so ClipboardX 输入法 can tell remote items from local ones.
+            App.history.ingest(payload, source, prefs.retention, now = ts, local = false,
+                sourceAppId = com.clipboardx.core.ImeBridgeContract.REMOTE_SOURCE_PREFIX + item.device)
+            if (payload is ClipPayload.Text) com.clipboardx.sync.ime.ImeBridge.onRemoteIngested(ctx, ClipboardHelper.fingerprint(payload))
         }.onFailure { Log.w(TAG, "ingest of remote item #${item.id} failed", it) }
     }
 
