@@ -392,7 +392,7 @@ mod tests {
         let val = at(&map, &text, "测试");
         assert_eq!(copy_text(&text, val).as_deref(), Some("测试1号"));
         // A byte in the middle of a multibyte char still resolves to its token.
-        let mid = text.find("测").unwrap() + 1;
+        let mid = text.find("测试").unwrap() + 1;
         assert_eq!(map.token_at(mid), Some(val));
         assert_eq!(
             copy_text(&text, at(&map, &text, "😀")).as_deref(),
@@ -409,9 +409,16 @@ mod tests {
         assert_eq!(at(&map, &text, "294").path, "$.account.userId");
         assert_eq!(at(&map, &text, "\"a\"").path, "$.account.tags[0]");
         assert_eq!(at(&map, &text, "\"x\"").path, "$.account.tags[1].x");
-        let num = at(&map, &text, "-1.5e3");
+        // serde prints -1.5e3 as -1500.0.
+        let num = at(&map, &text, "-1500.0");
         assert_eq!(num.kind, JsonTokenKind::Number);
         assert_eq!(num.path, "$.account.tags[1].x");
+        let compact = r#"{"x":-1.5e3,"y":[true]}"#;
+        let raw_map = JsonTokenMap::build(compact);
+        let exp = at(&raw_map, compact, "-1.5e3");
+        assert_eq!(exp.kind, JsonTokenKind::Number);
+        assert_eq!(copy_text(compact, exp).as_deref(), Some("-1.5e3"));
+        assert_eq!(at(&raw_map, compact, "true").path, "$.y[0]");
 
         let root = map.token_at(0).unwrap();
         assert_eq!(root.kind, JsonTokenKind::Open(FoldKind::Object));
