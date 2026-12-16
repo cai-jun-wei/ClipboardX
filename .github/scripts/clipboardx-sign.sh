@@ -23,7 +23,7 @@ trap 'rm -rf "$WORK"' EXIT
 if [ -z "${CX_SIGNING_KEY:-}" ]; then
   echo "clipboardx-sign: no CX_SIGNING_KEY secret; signing with the shared ClipboardX key only."
   "$APKSIGNER" sign --ks "$OLD_KS" --ks-pass pass:android --ks-key-alias androiddebugkey --key-pass pass:android \
-    --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+    --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false \
     --out "$OUT" "$IN"
 else
   echo "clipboardx-sign: rotating to the private signing key (v3 lineage)."
@@ -32,7 +32,7 @@ else
     --old-signer --ks "$OLD_KS" --ks-pass pass:android --ks-key-alias androiddebugkey --key-pass pass:android \
       --set-permission false --set-rollback false \
     --new-signer --ks "$WORK/new.jks" --ks-pass env:CX_KEY_STORE_PASSWORD --ks-key-alias "$CX_ALIAS" --key-pass env:CX_KEY_PASSWORD
-  "$APKSIGNER" sign --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+  "$APKSIGNER" sign --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false \
     --rotation-min-sdk-version 28 \
     --ks "$OLD_KS" --ks-pass pass:android --ks-key-alias androiddebugkey --key-pass pass:android \
     --next-signer --ks "$WORK/new.jks" --ks-pass env:CX_KEY_STORE_PASSWORD --ks-key-alias "$CX_ALIAS" --key-pass env:CX_KEY_PASSWORD \
