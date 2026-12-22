@@ -2,6 +2,8 @@ package com.clipboardx.sync
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -11,11 +13,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -37,6 +41,9 @@ sealed class SyncStatus {
 @SuppressLint("StaticFieldLeak")
 object SyncRepository {
     private const val TAG = "SyncRepo"
+    private const val HEARTBEAT_MS = 30_000L
+    private const val MIN_BACKOFF_MS = 2_000L
+    private const val MAX_BACKOFF_MS = 300_000L
     private lateinit var ctx: Context
     lateinit var prefs: Prefs
         private set
@@ -57,9 +64,36 @@ object SyncRepository {
     private var generation = 0
     private val ingestLock = Mutex()
 
+    // Network awareness (battery): no reconnect attempts while offline, and a network change
+    // cuts the backoff wait short instead of retrying blindly on a timer.
+    private val online = MutableStateFlow(true)
+    private val netEpoch = MutableStateFlow(0)
+    private var netRegistered = false
+
     fun init(context: Context) {
         ctx = context.applicationContext
         prefs = App.prefs
+        registerNetworkCallback()
+    }
+
+    @Synchronized
+    private fun registerNetworkCallback() {
+        if (netRegistered) return
+        val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return
+        runCatching {
+            online.value = cm.activeNetwork != null
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    online.value = true
+                    netEpoch.update { it + 1 }
+                }
+
+                override fun onLost(network: Network) {
+                    online.value = cm.activeNetwork != null
+                }
+            })
+            netRegistered = true
+        }.onFailure { Log.w(TAG, "network callback unavailable", it); online.value = true }
     }
 
     private fun api() = Api(prefs.serverUrl, prefs.pairCode)
@@ -102,13 +136,20 @@ object SyncRepository {
     }
 
     private suspend fun connectLoop(gen: Int) {
-        var backoff = 2_000L
+        var backoff = MIN_BACKOFF_MS
         while (gen == generation) {
+            if (!online.value) {
+                _status.value = SyncStatus.Disconnected
+                online.first { it }
+                if (gen != generation) return
+            }
             _status.value = SyncStatus.Connecting
             val closed = CompletableDeferred<String?>()
+            var opened = false
             val ws = api().openSocket(prefs.deviceId, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     if (gen != generation) return
+                    opened = true
                     _status.value = SyncStatus.Connected
                     scope.launch { refresh(catchUp = true) }
                 }
@@ -130,10 +171,11 @@ object SyncRepository {
                 }
             })
             socket = ws
-            // 应用层心跳：服务器对 "ping" 自动回 "pong"，不会唤醒 Durable Object
+            // 应用层心跳：服务器对 "ping" 自动回 "pong"，不会唤醒 Durable Object。
+            // 只在连接期间运行；息屏后服务会释放连接（见 SyncService），心跳随之停止。
             val pinger = scope.launch {
                 while (true) {
-                    delay(30_000)
+                    delay(HEARTBEAT_MS)
                     if (!ws.send("ping")) break
                 }
             }
@@ -141,8 +183,11 @@ object SyncRepository {
             pinger.cancel()
             if (gen != generation) return
             _status.value = if (err != null) SyncStatus.Error(err) else SyncStatus.Disconnected
-            delay(backoff)
-            backoff = (backoff * 2).coerceAtMost(30_000L)
+            if (opened) backoff = MIN_BACKOFF_MS
+            val epoch = netEpoch.value
+            // Wait out the backoff, but retry at once when the network changes.
+            withTimeoutOrNull(backoff) { netEpoch.first { it != epoch } }
+            backoff = (backoff * 2).coerceAtMost(MAX_BACKOFF_MS)
         }
     }
 
