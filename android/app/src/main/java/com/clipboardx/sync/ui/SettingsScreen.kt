@@ -606,7 +606,6 @@ private fun SyncSection(host: SettingsHost) {
     SwitchRow(tr("settings.sync.auto_send"), null, p.autoSendOnOpen) { p.autoSendOnOpen = it }
     SwitchRow(tr("settings.sync.send_images"), null, p.sendImages) { p.sendImages = it }
     ScreenshotSyncRow(host)
-    ImeBridgeRows()
     CaptureLogRows()
     if (p.isPaired) {
         TextButton(onClick = {
@@ -640,46 +639,6 @@ private fun CaptureLogRows() {
             }) { Text(tr("settings.sync.capture_log_copy")) }
             TextButton(onClick = { com.clipboardx.sync.CaptureLog.clear(context) }) { Text(tr("settings.sync.capture_log_clear")) }
         }
-    }
-}
-
-/** ClipboardX 输入法桥接状态。每次回到本页重新读取（用户可能刚装好或刚切换了输入法）。 */
-@Composable
-private fun ImeBridgeRows() {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    var resumeTick by remember { mutableIntStateOf(0) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumeTick++ }
-    val lastSeen by com.clipboardx.sync.ime.ImeBridge.lastSeen.collectAsState()
-    val status = remember(resumeTick, lastSeen) { com.clipboardx.sync.ime.ImeBridge.status(context) }
-    val permitted = remember(resumeTick) { com.clipboardx.sync.ime.ImeBridge.imeHasPermission(context) }
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    val extra = LocalExtraColors.current
-    SectionTitle(tr("settings.ime.title"))
-    Text(tr("settings.ime.sub"), style = MaterialTheme.typography.bodySmall, color = muted)
-    Spacer(Modifier.height(6.dp))
-    val (line, color) = when {
-        status != com.clipboardx.sync.ime.ImeBridgeStatus.NOT_INSTALLED && !permitted ->
-            tr("settings.ime.no_permission") to MaterialTheme.colorScheme.error
-        status == com.clipboardx.sync.ime.ImeBridgeStatus.CONNECTED -> tr("settings.ime.connected", "ago" to
-            android.text.format.DateUtils.getRelativeTimeSpanString(lastSeen).toString()) to extra.green
-        status == com.clipboardx.sync.ime.ImeBridgeStatus.INSTALLED_NOT_SEEN -> tr("settings.ime.not_seen") to muted
-        status == com.clipboardx.sync.ime.ImeBridgeStatus.INSTALLED_NOT_DEFAULT -> tr("settings.ime.not_default") to MaterialTheme.colorScheme.error
-        else -> tr("settings.ime.not_installed") to muted
-    }
-    Text(line, style = MaterialTheme.typography.bodyMedium, color = color)
-    if (status == com.clipboardx.sync.ime.ImeBridgeStatus.NOT_INSTALLED) {
-        CxOutlinedButton(onClick = {
-            runCatching {
-                context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
-                    android.net.Uri.parse("https://github.com/cai-jun-wei/ClipboardX-IME/releases/latest"))
-                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-            }
-        }) { Text(tr("settings.ime.download")) }
-    } else if (status == com.clipboardx.sync.ime.ImeBridgeStatus.INSTALLED_NOT_DEFAULT) {
-        CxOutlinedButton(onClick = {
-            (context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
-                ?.showInputMethodPicker()
-        }) { Text(tr("settings.ime.choose")) }
     }
 }
 

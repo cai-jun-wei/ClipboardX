@@ -6,6 +6,4 @@
     <string name="a11y_label">ClipboardX background capture</string>
     <string name="a11y_summary">Saves what you copy in other apps to ClipboardX history</string>
     <string name="a11y_description">When enabled, ClipboardX only listens for copy actions (a tap on a “Copy” button, a “Copied” message), then reads the clipboard once and saves it to local history, and sends it to your paired devices when sync is on. It does not read or store anything on screen; event text is only matched in memory to recognise a copy and is never logged or uploaded. Apps on the ignore list and clips marked sensitive are skipped.</string>
-    <string name="ime_bridge_permission_label">ClipboardX keyboard bridge</string>
-    <string name="ime_bridge_permission_desc">Lets the ClipboardX keyboard hand copied text to ClipboardX for sync and read recent clipboard history.</string>
 </resources>

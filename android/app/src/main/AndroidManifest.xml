@@ -21,12 +21,6 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
-    <!-- ClipboardX 输入法（cai-jun-wei/ClipboardX-IME）桥接：只有同一签名的 APK 能拿到这个权限 -->
-    <permission
-        android:name="com.clipboardx.permission.IME_BRIDGE"
-        android:description="@string/ime_bridge_permission_desc"
-        android:label="@string/ime_bridge_permission_label"
-        android:protectionLevel="signature" />
 
     <!-- 历史里显示复制来源应用的名称（无障碍后台捕获、分享） -->
     <queries>
@@ -34,7 +28,6 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
-        <package android:name="com.cai.clipboardx.ime" />
         <package android:name="com.hihonor.systemmanager" />
         <package android:name="com.huawei.systemmanager" />
     </queries>
@@ -169,13 +162,6 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
-
-        <!-- ClipboardX 输入法 bridge: signature permission + default-input-method check (see ImeBridgeProvider) -->
-        <provider
-            android:name=".ime.ImeBridgeProvider"
-            android:authorities="${applicationId}.imebridge"
-            android:exported="true"
-            android:permission="com.clipboardx.permission.IME_BRIDGE" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

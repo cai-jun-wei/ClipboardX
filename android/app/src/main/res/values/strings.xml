@@ -7,6 +7,4 @@
     <string name="a11y_label">ClipboardX 后台捕获</string>
     <string name="a11y_summary">在其他应用里复制时自动记入 ClipboardX 历史</string>
     <string name="a11y_description">开启后，ClipboardX 只监听“复制”相关的操作（点击“复制”按钮、出现“已复制”提示），然后读取一次剪贴板，把内容记入本机历史；已配对同步时同时发送到你的其他设备。它不读取、不保存屏幕上的任何内容，事件文字只在内存里用来判断是不是复制操作，不会写入日志或上传。忽略应用黑名单里的应用和标记为敏感的内容。</string>
-    <string name="ime_bridge_permission_label">ClipboardX 输入法桥接</string>
-    <string name="ime_bridge_permission_desc">让 ClipboardX 输入法把复制的文字交给 ClipboardX 同步，并读取最近的剪贴板历史。</string>
 </resources>

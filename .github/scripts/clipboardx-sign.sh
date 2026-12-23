@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared signing for the ClipboardX app (com.clipboardx.sync) and ClipboardX-IME (com.cai.clipboardx.ime).
+# Release signing for the ClipboardX app (com.clipboardx.sync).
 # The two apps talk over a signature-level permission, so both must carry the same signing key.
 #
 # Usage: clipboardx-sign.sh <in.apk> <out.apk>
