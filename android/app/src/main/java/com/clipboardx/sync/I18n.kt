@@ -254,6 +254,19 @@ object I18n {
         "settings.sync.invalid_code" to ("匹配码为 6–16 位字母或数字" to "Codes are 6–16 letters or digits"),
         "settings.sync.auto_write" to ("收到后自动写入剪贴板" to "Write received clips to the clipboard"),
         "settings.sync.auto_send" to ("记录到新内容时自动发送" to "Send newly captured clips automatically"),
+        "settings.sync.capture_a11y_off" to ("○ 未开启——在其他应用里复制不会同步到电脑，请打开" to "○ Off — copies in other apps won't reach your computer"),
+        "startup.a11y_title" to ("后台同步没有生效" to "Background sync isn't running"),
+        "startup.a11y_off" to ("ClipboardX 的无障碍服务没开，在其他应用里复制的内容不会自动同步到电脑。更新 App 后系统常会把它关掉，请重新开启“ClipboardX 后台捕获”。" to
+            "The ClipboardX accessibility service is off, so copies in other apps won't reach your computer. Updates often switch it off; turn \"ClipboardX background capture\" back on."),
+        "startup.a11y_dropped" to ("系统把 ClipboardX 的无障碍服务关掉了（更新或清理后台时常见），在其他应用里复制不会同步到电脑。请重新开启。" to
+            "The system switched off the ClipboardX accessibility service (common after an update or background cleanup). Copies in other apps won't sync until you turn it back on."),
+        "startup.a11y_not_running" to ("无障碍已开启但服务没有运行，在其他应用里复制暂时不会同步。可在无障碍设置里关掉再打开一次。" to
+            "Accessibility is on but the service isn't running. Toggle it off and on in accessibility settings."),
+        "startup.a11y_fix" to ("去开启" to "Turn on"),
+        "startup.later" to ("稍后" to "Later"),
+        "startup.update_title" to ("发现新版本 v%{version}" to "Update available: v%{version}"),
+        "startup.update_current" to ("当前版本 v%{version}" to "You have v%{version}"),
+        "startup.update_now" to ("立即更新" to "Update now"),
         "settings.sync.capture_log" to ("后台捕获记录" to "Background capture log"),
         "settings.sync.capture_log_sub" to ("无障碍在后台记录到的每一次复制和发送结果（不含内容）。同步不到电脑时，看这里卡在哪一步。" to
             "Each copy the accessibility service caught in the background and what happened to it (no content). Shows where a clip got stuck."),

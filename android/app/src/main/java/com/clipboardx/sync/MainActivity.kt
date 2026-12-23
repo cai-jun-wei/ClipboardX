@@ -21,7 +21,9 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
+import com.clipboardx.sync.ui.A11yOffDialog
 import com.clipboardx.sync.ui.ClipboardXTheme
+import com.clipboardx.sync.ui.UpdateDialog
 import com.clipboardx.sync.ui.DetailScreen
 import com.clipboardx.sync.ui.HomeScreen
 import com.clipboardx.sync.ui.SettingsHost
@@ -36,6 +38,9 @@ import java.util.Locale
 class MainActivity : FragmentActivity(), SettingsHost {
     private var checkedOnFocus = false
     private var droppedHintShown = false
+    private var a11yPrompt by mutableStateOf<A11yCaptureState?>(null)
+    private var updatePrompt by mutableStateOf<Updater.Release?>(null)
+    private var lastUpdateCheck = 0L
     private var exportCallback: ((Uri) -> Unit)? = null
     private var importCallback: ((Uri) -> Unit)? = null
     private val localeTick = mutableIntStateOf(0)
@@ -89,6 +94,10 @@ class MainActivity : FragmentActivity(), SettingsHost {
                         }
                         Screen.Settings -> SettingsScreen(this, onBack = { screen = Screen.Home })
                     }
+                    a11yPrompt?.let { st ->
+                        A11yOffDialog(st, onFix = { a11yPrompt = null; KeepAlive.openAccessibilitySettings(this) }, onDismiss = { a11yPrompt = null })
+                    }
+                    if (a11yPrompt == null) updatePrompt?.let { r -> UpdateDialog(r, onDismiss = { updatePrompt = null }) }
                 }
             }
         }
@@ -98,6 +107,20 @@ class MainActivity : FragmentActivity(), SettingsHost {
         super.onStart()
         SyncRepository.hold("ui")
         checkedOnFocus = false
+        // Every time the app comes to the front: warn when background capture is not running
+        // (phone → PC sync silently stops), and look for a new release (at most every 10 min).
+        val st = KeepAlive.a11yState(this)
+        a11yPrompt = if (App.prefs.isPaired && App.prefs.autoSendOnOpen && st != A11yCaptureState.Running) st else null
+        droppedHintShown = true
+        val now = System.currentTimeMillis()
+        if (now - lastUpdateCheck > 10 * 60_000L) {
+            lastUpdateCheck = now
+            lifecycleScope.launch {
+                runCatching { Updater.latest() }.onSuccess { r ->
+                    if (Updater.isNewer(r) && r.version != App.prefs.ignoredUpdateVersion) updatePrompt = r
+                }
+            }
+        }
     }
 
     override fun onResume() {

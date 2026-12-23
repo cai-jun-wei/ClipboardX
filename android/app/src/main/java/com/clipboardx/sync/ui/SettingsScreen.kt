@@ -625,6 +625,22 @@ private fun CaptureLogRows() {
     val lines by com.clipboardx.sync.CaptureLog.lines.collectAsState()
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     SectionTitle(tr("settings.sync.capture_log"))
+    val extra = LocalExtraColors.current
+    val a11y by androidx.compose.runtime.produceState(com.clipboardx.sync.KeepAlive.a11yState(context)) {
+        while (true) { value = com.clipboardx.sync.KeepAlive.a11yState(context); kotlinx.coroutines.delay(1500) }
+    }
+    val (stKey, stColor) = when (a11y) {
+        A11yCaptureState.Running -> "settings.general.bg_capture_running" to extra.green
+        A11yCaptureState.EnabledNotRunning -> "settings.general.bg_capture_not_running" to MaterialTheme.colorScheme.error
+        A11yCaptureState.DroppedBySystem -> "settings.general.bg_capture_dropped" to MaterialTheme.colorScheme.error
+        A11yCaptureState.Off -> "settings.sync.capture_a11y_off" to MaterialTheme.colorScheme.error
+    }
+    Text(tr("settings.general.bg_capture") + "：" + tr(stKey), style = MaterialTheme.typography.bodySmall, color = stColor)
+    if (a11y != A11yCaptureState.Running) {
+        CxButton(onClick = { com.clipboardx.sync.KeepAlive.openAccessibilitySettings(context) }, modifier = Modifier.padding(vertical = 6.dp)) {
+            Text(tr("settings.general.bg_capture_open"))
+        }
+    }
     Text(tr("settings.sync.capture_log_sub"), style = MaterialTheme.typography.bodySmall, color = muted)
     if (lines.isEmpty()) {
         Text(tr("settings.sync.capture_log_empty"), style = MaterialTheme.typography.bodySmall, color = muted)

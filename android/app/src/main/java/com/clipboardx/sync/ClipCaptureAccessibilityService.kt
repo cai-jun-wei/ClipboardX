@@ -46,6 +46,7 @@ class ClipCaptureAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         running = true
         App.prefs.a11yCaptureExpected = true
+        CaptureLog.add(applicationContext, "a11y service started")
         imePackages = runCatching {
             getSystemService(InputMethodManager::class.java)?.enabledInputMethodList?.map { it.packageName }?.toSet()
         }.getOrNull().orEmpty()
@@ -184,11 +185,13 @@ class ClipCaptureAccessibilityService : AccessibilityService() {
         // Reached when the user turns the service off (the process is still alive). A system
         // kill skips this, which is how Settings tells "turned off" from "dropped by the system".
         App.prefs.a11yCaptureExpected = false
+        CaptureLog.add(applicationContext, "a11y service turned off")
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         running = false
+        CaptureLog.add(applicationContext, "a11y service stopped")
         main.removeCallbacksAndMessages(null)
         debouncer.reset()
         removeOverlay()
