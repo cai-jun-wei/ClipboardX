@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PushPin
@@ -94,7 +95,7 @@ import org.json.JSONObject
 
 /** One entry of the long-press menu (desktop right-click `render_context_menu_overlay`). */
 enum class RowMenuAction {
-    Detail, Copy, CopyAndReturn, CopyPlain, CopyOcr, Pin, Unpin, PinUp, PinDown, PinTop, Favorite, Unfavorite,
+    Detail, Copy, CopyAndReturn, CopyPlain, CopyOcr, SaveImage, Pin, Unpin, PinUp, PinDown, PinTop, Favorite, Unfavorite,
     EditAlias, AssignGroup, EditContent, Send, Select, Delete,
 }
 
@@ -106,6 +107,7 @@ fun rowMenuActions(s: ClipSummary, compact: Boolean, paired: Boolean): List<RowM
     if (!compact) add(RowMenuAction.CopyAndReturn)
     if (s.kind == ClipKind.RichText || s.kind == ClipKind.Files || s.subtype == SmartSubtype.Json || s.subtype == SmartSubtype.Code) add(RowMenuAction.CopyPlain)
     if (s.kind == ClipKind.Image && s.ocrText.isNotBlank()) add(RowMenuAction.CopyOcr)
+    if (s.kind == ClipKind.Image) add(RowMenuAction.SaveImage)
     if (s.pinOrder != null) {
         add(RowMenuAction.Unpin); add(RowMenuAction.PinUp); add(RowMenuAction.PinDown); add(RowMenuAction.PinTop)
     } else add(RowMenuAction.Pin)
@@ -125,6 +127,7 @@ private val RowMenuAction.i18nKey: String
         RowMenuAction.CopyAndReturn -> "context_menu.copy_return"
         RowMenuAction.CopyPlain -> "context_menu.copy_plain"
         RowMenuAction.CopyOcr -> "context_menu.copy_ocr"
+        RowMenuAction.SaveImage -> "context_menu.save_image"
         RowMenuAction.Pin -> "context_menu.pin"
         RowMenuAction.Unpin -> "context_menu.unpin"
         RowMenuAction.PinUp -> "context_menu.pin_move_up"
@@ -222,6 +225,10 @@ fun HomeScreen(
             RowMenuAction.CopyAndReturn -> copy(s, andReturn = true)
             RowMenuAction.CopyPlain -> copy(s, plain = true)
             RowMenuAction.CopyOcr -> { ClipActions.copyText(context, s.ocrText); App.toast(I18n.t("preview.copied")) }
+            RowMenuAction.SaveImage -> scope.launch {
+                val e = App.history.get(s.id) ?: return@launch
+                App.toast(I18n.t(if (ClipActions.saveImage(context, e)) "toast.image_saved" else "toast.image_save_failed"))
+            }
             RowMenuAction.Pin -> scope.launch { App.history.pin(s.id, pinTab) }
             RowMenuAction.Unpin -> scope.launch { App.history.unpin(s.id) }
             RowMenuAction.PinUp -> scope.launch { App.history.movePin(s.id, PinMove.Up, pinTab) }
@@ -324,7 +331,7 @@ fun HomeScreen(
                                 else -> onOpenDetail(s.id)
                             }
                         },
-                        onLongClickCompact = { s -> copy(s, plain = true) },
+                        onLongClickCompact = { s -> if (s.kind == ClipKind.Image) onMenu(s, RowMenuAction.SaveImage) else copy(s, plain = true) },
                         onMenu = { s, a ->
                             if (a == RowMenuAction.Detail && wide) {
                                 activeId = s.id
@@ -567,6 +574,7 @@ private fun MenuGlyph(a: RowMenuAction, tint: Color) {
         RowMenuAction.EditAlias, RowMenuAction.EditContent -> CxIcon(AppIcon.Text, 15.dp, tint)
         RowMenuAction.AssignGroup -> CxIcon(AppIcon.Clipboard, 15.dp, tint)
         RowMenuAction.Send -> CxIcon(AppIcon.Upload, 15.dp, tint)
+        RowMenuAction.SaveImage -> Icon(Icons.Default.ArrowDownward, null, Modifier.size(15.dp), tint = tint)
         RowMenuAction.Select -> Icon(Icons.Default.Check, null, Modifier.size(15.dp), tint = tint)
         RowMenuAction.Delete -> CxIcon(AppIcon.Close, 15.dp, tint)
     }

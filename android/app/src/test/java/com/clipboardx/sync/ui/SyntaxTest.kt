@@ -99,5 +99,7 @@ class SyntaxTest {
         assertTrue(RowMenuAction.Unfavorite in b)
         assertFalse(RowMenuAction.EditContent in b)
         assertTrue(RowMenuAction.Send in b)
+        assertTrue(RowMenuAction.SaveImage in b)
+        assertFalse(RowMenuAction.SaveImage in a)
     }
 }

@@ -1,5 +1,8 @@
 package com.clipboardx.sync.ui
 
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+
 import android.content.Intent
 import android.net.Uri
 import android.util.Base64
@@ -169,7 +172,8 @@ fun DetailPane(
         shareImage = { scope.launch { ClipActions.shareImage(context, e) } },
         saveImage = {
             scope.launch {
-                if (ClipActions.saveImage(context, e)) { done = "save"; App.toast(I18n.t("preview.saved")) }
+                if (ClipActions.saveImage(context, e)) { done = "save"; App.toast(I18n.t("toast.image_saved")) }
+                else App.toast(I18n.t("toast.image_save_failed"))
             }
         },
         openUrl = { url -> runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } },
@@ -500,7 +504,8 @@ private fun ImageMain(e: ClipEntity, meta: JSONObject, actualSize: Boolean, done
     val ocr = e.ocrText.trim()
     Column(Modifier.fillMaxSize()) {
         Box(
-            Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.bgCode).transformable(state).testTag("image-well"),
+            Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.bgCode).transformable(state)
+                .pointerInput(e.id) { detectTapGestures(onLongPress = { cb.saveImage() }) }.testTag("image-well"),
             contentAlignment = Alignment.Center,
         ) {
             BlobImage(
