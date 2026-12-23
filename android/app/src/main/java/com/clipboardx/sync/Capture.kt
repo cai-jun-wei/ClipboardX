@@ -54,7 +54,10 @@ object Capture {
             val wire = if (payload is ClipPayload.Rich) ClipPayload.Text(payload.text) else payload
             sent = SyncRepository.send(wire, recordInHistory = false).fold(
                 onSuccess = { I18n.t(if (payload is ClipPayload.Image) "toast.image_sent" else "toast.sent") },
-                onFailure = { I18n.t("toast.send_failed", "msg" to it.message) },
+                onFailure = {
+                    SyncRepository.enqueueRetry(wire)
+                    I18n.t("toast.send_failed_queued", "msg" to it.message)
+                },
             )
         }
         prefs.lastClipFingerprint = fp

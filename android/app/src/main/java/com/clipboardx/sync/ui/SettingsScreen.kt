@@ -607,6 +607,7 @@ private fun SyncSection(host: SettingsHost) {
     SwitchRow(tr("settings.sync.send_images"), null, p.sendImages) { p.sendImages = it }
     ScreenshotSyncRow(host)
     ImeBridgeRows()
+    CaptureLogRows()
     if (p.isPaired) {
         TextButton(onClick = {
             scope.launch {
@@ -614,6 +615,31 @@ private fun SyncSection(host: SettingsHost) {
                     .onFailure { App.toast(I18n.t("toast.send_failed", "msg" to it.message)) }
             }
         }) { Text(tr("settings.sync.clear_remote"), color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+/** 后台（无障碍）捕获记录：只显示步骤和错误，不含剪贴板内容。 */
+@Composable
+private fun CaptureLogRows() {
+    val context = LocalContext.current
+    LaunchedEffect(Unit) { com.clipboardx.sync.CaptureLog.load(context) }
+    val lines by com.clipboardx.sync.CaptureLog.lines.collectAsState()
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    SectionTitle(tr("settings.sync.capture_log"))
+    Text(tr("settings.sync.capture_log_sub"), style = MaterialTheme.typography.bodySmall, color = muted)
+    if (lines.isEmpty()) {
+        Text(tr("settings.sync.capture_log_empty"), style = MaterialTheme.typography.bodySmall, color = muted)
+    } else {
+        Text(lines.take(12).joinToString("\n"), style = MaterialTheme.typography.bodySmall,
+            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+        androidx.compose.foundation.layout.Row {
+            TextButton(onClick = {
+                val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText("ClipboardX log", lines.joinToString("\n")))
+                App.toast(I18n.t("settings.sync.capture_log_copied"))
+            }) { Text(tr("settings.sync.capture_log_copy")) }
+            TextButton(onClick = { com.clipboardx.sync.CaptureLog.clear(context) }) { Text(tr("settings.sync.capture_log_clear")) }
+        }
     }
 }
 

@@ -67,6 +67,12 @@ object SyncRepository {
     // Network awareness (battery): no reconnect attempts while offline, and a network change
     // cuts the backoff wait short instead of retrying blindly on a timer.
     private val online = MutableStateFlow(true)
+
+    // Clips whose send failed (offline, relay error): resent when the network comes back or
+    // the socket reconnects. In memory only, newest kept, so nothing piles up on disk.
+    private val retryQueue = ArrayDeque<ClipPayload>()
+    private val retryLock = Mutex()
+    private const val MAX_RETRY = 20
     private val netEpoch = MutableStateFlow(0)
     private var netRegistered = false
 
@@ -86,6 +92,7 @@ object SyncRepository {
                 override fun onAvailable(network: Network) {
                     online.value = true
                     netEpoch.update { it + 1 }
+                    scope.launch { flushRetry() }
                 }
 
                 override fun onLost(network: Network) {
@@ -152,6 +159,7 @@ object SyncRepository {
                     opened = true
                     _status.value = SyncStatus.Connected
                     scope.launch { refresh(catchUp = true) }
+                    scope.launch { flushRetry() }
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -328,6 +336,36 @@ object SyncRepository {
             onSuccess = { I18n.t(if (payload is ClipPayload.Image) "toast.image_sent" else "toast.sent") },
             onFailure = { I18n.t("toast.send_failed", "msg" to it.message) },
         )
+    }
+
+    /** Queues a clip whose send failed; it goes out on the next network/socket recovery. */
+    fun enqueueRetry(payload: ClipPayload) {
+        scope.launch {
+            retryLock.withLock {
+                val fp = ClipboardHelper.fingerprint(payload)
+                retryQueue.removeAll { ClipboardHelper.fingerprint(it) == fp }
+                retryQueue.addLast(payload)
+                while (retryQueue.size > MAX_RETRY) retryQueue.removeFirst()
+            }
+        }
+    }
+
+    suspend fun flushRetry() {
+        if (!::prefs.isInitialized || !prefs.isPaired) return
+        retryLock.withLock {
+            var sent = 0
+            while (retryQueue.isNotEmpty()) {
+                val p = retryQueue.first()
+                val r = send(p, recordInHistory = false)
+                if (r.isFailure) {
+                    CaptureLog.add(ctx, "retry: still failing (${r.exceptionOrNull()?.message}), ${retryQueue.size} queued")
+                    return
+                }
+                retryQueue.removeFirst()
+                sent++
+            }
+            if (sent > 0) CaptureLog.add(ctx, "retry: sent $sent queued clip(s)")
+        }
     }
 
     suspend fun clearRemote(): Result<Unit> = withContext(Dispatchers.IO) {

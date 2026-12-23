@@ -108,6 +108,7 @@ class ClipCaptureAccessibilityService : AccessibilityService() {
 
     private fun readClipboard(source: String?, allowActivity: Boolean) {
         val direct = runCatching { ClipboardHelper.readDetailed(this) }.getOrNull()
+        if (direct == null && !allowActivity) CaptureLog.add(applicationContext, "a11y ${source ?: "?"}: weak trigger, direct read blocked, trying overlay")
         if (direct != null) {
             deliver(direct, source)
             return
@@ -127,7 +128,7 @@ class ClipCaptureAccessibilityService : AccessibilityService() {
                 handled = true
                 val read = runCatching { ClipboardHelper.readDetailed(this@ClipCaptureAccessibilityService) }.getOrNull()
                 removeOverlay()
-                if (read != null) deliver(read, source) else if (allowActivity) launchReader(source)
+                if (read != null) deliver(read, source) else if (allowActivity) launchReader(source) else CaptureLog.add(applicationContext, "a11y ${source ?: "?"}: weak trigger, overlay could not read")
             }
         }
         val lp = WindowManager.LayoutParams(
@@ -152,7 +153,7 @@ class ClipCaptureAccessibilityService : AccessibilityService() {
             handled = true
             val read = runCatching { ClipboardHelper.readDetailed(this) }.getOrNull()
             removeOverlay()
-            if (read != null) deliver(read, source) else if (allowActivity) launchReader(source)
+            if (read != null) deliver(read, source) else if (allowActivity) launchReader(source) else CaptureLog.add(applicationContext, "a11y ${source ?: "?"}: weak trigger, overlay could not read")
         }, OVERLAY_TIMEOUT_MS)
         return true
     }
@@ -165,11 +166,16 @@ class ClipCaptureAccessibilityService : AccessibilityService() {
 
     private fun launchReader(source: String?) {
         runCatching { startActivity(ClipReadActivity.intent(this, source)) }
+            .onFailure { CaptureLog.add(applicationContext, "a11y ${source ?: "?"}: reader activity blocked (${it.javaClass.simpleName})") }
     }
 
     private fun deliver(read: ClipRead, source: String?) {
         val ctx = applicationContext
-        App.scope.launch { runCatching { BackgroundCapture.deliver(ctx, read, source) } }
+        App.scope.launch {
+            runCatching { BackgroundCapture.deliver(ctx, read, source) }
+                .onSuccess { CaptureLog.add(ctx, "a11y ${source ?: "?"}: " + CaptureLog.describe(it)); CaptureLog.toastIfFailed(it) }
+                .onFailure { CaptureLog.add(ctx, "a11y ${source ?: "?"}: error ${it.javaClass.simpleName}: ${it.message}") }
+        }
     }
 
     override fun onInterrupt() {}

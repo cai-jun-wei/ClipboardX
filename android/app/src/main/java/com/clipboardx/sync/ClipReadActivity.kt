@@ -42,7 +42,13 @@ class ClipReadActivity : Activity() {
             hook(read)
         } else if (read != null) {
             val ctx = applicationContext
-            App.scope.launch { runCatching { BackgroundCapture.deliver(ctx, read, source) } }
+            App.scope.launch {
+                runCatching { BackgroundCapture.deliver(ctx, read, source) }
+                    .onSuccess { CaptureLog.add(ctx, "reader ${source ?: "?"}: " + CaptureLog.describe(it)); CaptureLog.toastIfFailed(it) }
+                    .onFailure { CaptureLog.add(ctx, "reader ${source ?: "?"}: error ${it.javaClass.simpleName}: ${it.message}") }
+            }
+        } else {
+            CaptureLog.add(applicationContext, "reader ${source ?: "?"}: no focus / could not read")
         }
         finish()
         noAnimation()

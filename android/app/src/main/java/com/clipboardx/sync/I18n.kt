@@ -264,6 +264,14 @@ object I18n {
         "settings.sync.invalid_code" to ("匹配码为 6–16 位字母或数字" to "Codes are 6–16 letters or digits"),
         "settings.sync.auto_write" to ("收到后自动写入剪贴板" to "Write received clips to the clipboard"),
         "settings.sync.auto_send" to ("记录到新内容时自动发送" to "Send newly captured clips automatically"),
+        "settings.sync.capture_log" to ("后台捕获记录" to "Background capture log"),
+        "settings.sync.capture_log_sub" to ("无障碍在后台记录到的每一次复制和发送结果（不含内容）。同步不到电脑时，看这里卡在哪一步。" to
+            "Each copy the accessibility service caught in the background and what happened to it (no content). Shows where a clip got stuck."),
+        "settings.sync.capture_log_empty" to ("暂无记录。开启无障碍后，在别的应用里复制一次再回来看。" to "Nothing yet. With the accessibility service on, copy something in another app and come back."),
+        "settings.sync.capture_log_copy" to ("复制记录" to "Copy log"),
+        "settings.sync.capture_log_clear" to ("清空" to "Clear"),
+        "settings.sync.capture_log_copied" to ("记录已复制" to "Log copied"),
+        "toast.send_failed_queued" to ("ClipboardX 发送失败：%{msg}，联网后自动补发" to "ClipboardX couldn't send: %{msg}. Will retry when online"),
         "settings.sync.send_images" to ("同步图片" to "Sync images"),
         "settings.sync.auto_screenshots" to ("自动同步截图" to "Sync screenshots automatically"),
         "settings.sync.auto_screenshots_sub" to ("截屏后自动发送到电脑（需要读取相册权限，并保持“后台常驻通知”开启）" to
